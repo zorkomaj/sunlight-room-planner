@@ -1,0 +1,328 @@
+//! The panel. Each control is one [`bind`] line: how to read the app, how to write it, and what
+//! the edit changes. [`refresh`] pushes the state back into the controls.
+
+use crate::app::{App, Change, Play};
+use crate::gfx::Method;
+use crate::{heat, sun, window, with_app};
+use std::cell::RefCell;
+use std::rc::Rc;
+use sunroom_scene::{Scene, ShadowMode};
+use sunroom_solar::month_day;
+use wasm_bindgen::convert::FromWasmAbi;
+use wasm_bindgen::prelude::*;
+use web_sys::{
+    AddEventListenerOptions, Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlElement,
+    HtmlInputElement, HtmlSelectElement,
+};
+
+type Getter = Rc<dyn Fn(&App) -> String>;
+
+thread_local! {
+    /// Control id and how to get its value.
+    static BINDINGS: RefCell<Vec<(String, Getter)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn document() -> Document {
+    window().document().expect("page has a document")
+}
+
+pub fn element(id: &str) -> Option<Element> {
+    document().get_element_by_id(id)
+}
+
+fn html_element(id: &str) -> Option<HtmlElement> {
+    element(id)?.dyn_into().ok()
+}
+
+fn warn_missing(id: &str) {
+    web_sys::console::warn_1(&format!("sunroom: no element #{id}").into());
+}
+
+pub fn canvas() -> Option<HtmlCanvasElement> {
+    element("view")?.dyn_into().ok()
+}
+
+/// Size of the canvas element in CSS pixels; None while it is hidden.
+pub fn canvas_size() -> Option<(f32, f32)> {
+    let canvas = canvas()?;
+    let (width, height) = (canvas.client_width(), canvas.client_height());
+    (width > 0 && height > 0).then_some((width as f32, height as f32))
+}
+
+pub fn listen<E: FromWasmAbi + 'static>(target: &EventTarget, event: &str, handler: impl FnMut(E) + 'static) {
+    let handler = Closure::<dyn FnMut(E)>::new(handler).into_js_value();
+    let _ = target.add_event_listener_with_callback(event, handler.unchecked_ref());
+}
+
+/// Like [`listen`], for scroll events whose default action the handler prevents.
+pub fn listen_active<E: FromWasmAbi + 'static>(
+    target: &EventTarget,
+    event: &str,
+    handler: impl FnMut(E) + 'static,
+) {
+    let handler = Closure::<dyn FnMut(E)>::new(handler).into_js_value();
+    let options = AddEventListenerOptions::new();
+    options.set_passive(false);
+    let _ = target.add_event_listener_with_callback_and_add_event_listener_options(
+        event,
+        handler.unchecked_ref(),
+        &options,
+    );
+}
+
+pub fn on_click(id: &str, mut handler: impl FnMut() + 'static) {
+    match element(id) {
+        Some(e) => listen(&e, "click", move |_: Event| handler()),
+        None => warn_missing(id),
+    }
+}
+
+/// Current value of an input or select; checkboxes give "true" or "false".
+fn read(e: &Element) -> String {
+    if let Some(input) = e.dyn_ref::<HtmlInputElement>() {
+        if input.type_() == "checkbox" { input.checked().to_string() } else { input.value() }
+    } else {
+        e.dyn_ref::<HtmlSelectElement>().map(|s| s.value()).unwrap_or_default()
+    }
+}
+
+/// Sets a value without firing events.
+fn write(e: &Element, value: &str) {
+    if read(e) == value {
+        return;
+    }
+    if let Some(input) = e.dyn_ref::<HtmlInputElement>() {
+        if input.type_() == "checkbox" { input.set_checked(value == "true") } else { input.set_value(value) }
+    } else if let Some(select) = e.dyn_ref::<HtmlSelectElement>() {
+        select.set_value(value);
+    }
+}
+
+fn is_text_entry(e: &Element) -> bool {
+    e.dyn_ref::<HtmlInputElement>().is_some_and(|i| matches!(i.type_().as_str(), "number" | "text"))
+}
+
+/// Connects the input, select or checkbox `id`. `set` gets the control's text and returns false to
+/// reject it. Binding an id again, after its element was rebuilt, replaces the old binding.
+pub fn bind(
+    id: &str,
+    kind: Change,
+    get: impl Fn(&App) -> String + 'static,
+    set: impl Fn(&mut App, &str) -> bool + 'static,
+) {
+    let Some(e) = element(id) else { return warn_missing(id) };
+    let get: Getter = Rc::new(get);
+    BINDINGS.with_borrow_mut(|all| {
+        all.retain(|(other, _)| other != id);
+        all.push((id.into(), get.clone()));
+    });
+    let source = e.clone();
+    listen(&e, "input", move |_: Event| {
+        let text = read(&source);
+        with_app(|app| {
+            if set(app, &text) {
+                app.changed(kind);
+            }
+        });
+    });
+    if is_text_entry(&e) {
+        // While typing the text is left alone; afterwards show the value really in use.
+        let source = e.clone();
+        listen(&e, "change", move |_: Event| {
+            if let Some(value) = with_app(|app| get(app)) {
+                write(&source, &value);
+            }
+        });
+    }
+}
+
+/// [`bind`] for a number; text that is not a number is ignored.
+pub fn bind_number(
+    id: &str,
+    kind: Change,
+    get: impl Fn(&Scene) -> f64 + 'static,
+    set: impl Fn(&mut Scene, f64) + 'static,
+) {
+    bind(
+        id,
+        kind,
+        // Rounded for display, so that f32 values do not show their conversion noise.
+        move |app| ((get(&app.scene) * 1e4).round() / 1e4).to_string(),
+        move |app, text| match text.trim().parse::<f64>() {
+            Ok(v) if v.is_finite() => {
+                set(&mut app.scene, v);
+                true
+            }
+            _ => false,
+        },
+    );
+}
+
+pub fn bind_check(
+    id: &str,
+    kind: Change,
+    get: impl Fn(&Scene) -> bool + 'static,
+    set: impl Fn(&mut Scene, bool) + 'static,
+) {
+    bind(
+        id,
+        kind,
+        move |app| get(&app.scene).to_string(),
+        move |app, text| {
+            set(&mut app.scene, text == "true");
+            true
+        },
+    );
+}
+
+pub fn set_text(id: &str, text: &str) {
+    if let Some(e) = element(id)
+        && e.text_content().as_deref() != Some(text)
+    {
+        e.set_text_content(Some(text));
+    }
+}
+
+pub fn show(id: &str, visible: bool) {
+    if let Some(e) = html_element(id) {
+        let _ = if visible { e.remove_attribute("hidden") } else { e.set_attribute("hidden", "") };
+    }
+}
+
+fn set_enabled(selector: &str, enabled: bool) {
+    if let Ok(Some(e)) = document().query_selector(selector) {
+        let _ = if enabled { e.remove_attribute("disabled") } else { e.set_attribute("disabled", "") };
+    }
+}
+
+pub fn set_page_status(status: &str) {
+    if let Some(root) = document().document_element().and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+        let _ = root.dataset().set("status", status);
+        let _ = root.dataset().set("ready", "1");
+    }
+}
+
+pub fn init() {
+    use Change::{Location, Settings, Sun};
+    bind_number("time", Sun, |s| s.time.minutes.floor(), |s, v| s.time.minutes = v);
+    bind_number("day", Sun, |s| s.time.day_of_year.into(), |s, v| s.time.day_of_year = v.max(1.0) as u32);
+    bind_number("lat", Location, |s| s.location.lat_deg, |s, v| s.location.lat_deg = v);
+    bind_number("lon", Location, |s| s.location.lon_deg, |s, v| s.location.lon_deg = v);
+    bind_number("utc", Location, |s| s.location.utc_offset_hours, |s, v| s.location.utc_offset_hours = v);
+    bind_number("bearing", Location, |s| s.location.bearing_deg, |s, v| s.location.bearing_deg = v);
+    bind_check("show-heat", Settings, |s| s.settings.show_heatmap, |s, v| s.settings.show_heatmap = v);
+    bind_check("show-sun", Settings, |s| s.settings.show_sun, |s, v| s.settings.show_sun = v);
+    bind(
+        "shadow-mode",
+        Settings,
+        |app| if app.method() == Method::RayTraced { "rt" } else { "sm" }.into(),
+        |app, text| {
+            app.scene.settings.shadow_mode =
+                if text == "rt" { ShadowMode::RayTraced } else { ShadowMode::ShadowMap };
+            true
+        },
+    );
+    bind(
+        "play-speed",
+        Settings,
+        |app| app.play_speed.to_string(),
+        |app, text| {
+            app.play_speed = text.parse().unwrap_or(1.0);
+            true
+        },
+    );
+
+    for (id, play) in [("play-day", Play::Day), ("play-year", Play::Year)] {
+        on_click(id, move || {
+            with_app(|app| {
+                app.play = if app.play == Some(play) { None } else { Some(play) };
+                // Playing moves the real sun, which a hand-placed one would hide.
+                app.scene.settings.manual_sun = None;
+                app.changed(Sun);
+            });
+        });
+    }
+    on_click("sun-reset", || {
+        with_app(|app| {
+            app.scene.settings.manual_sun = None;
+            app.changed(Sun);
+        });
+    });
+    on_click("add-box", || {
+        with_app(|app| {
+            let id = app.scene.add_box();
+            if id == 0 {
+                app.notice = "The room is full: no more objects can be added.".into();
+            } else {
+                app.selected = Some(id);
+            }
+            app.changed(Change::Objects);
+        });
+    });
+    on_click("reset-room", || {
+        let question = "Replace this room with the default one? This cannot be undone.";
+        if window().confirm_with_message(question).unwrap_or(false) {
+            with_app(|app| app.set_scene(Scene::default_room()));
+        }
+    });
+
+    if let Some(bar) = html_element("heat-bar") {
+        let _ = bar.style().set_property("background", &heat::css_gradient());
+    }
+}
+
+/// Shows the app's state in the panel. Fires no events, so it is safe while the app is borrowed.
+pub fn refresh(app: &App) {
+    let focused = document().active_element();
+    let all = BINDINGS.with_borrow(Vec::clone);
+    for (id, get) in all {
+        let Some(e) = element(&id) else { continue };
+        if focused.as_ref() != Some(&e) || !is_text_entry(&e) {
+            write(&e, &get(app));
+        }
+    }
+
+    let (time, settings) = (&app.scene.time, &app.scene.settings);
+    set_text("time-label", &sun::clock(time.minutes));
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (month, day) = month_day(time.year, time.day_of_year);
+    set_text("day-label", &format!("{day} {}", MONTHS[month as usize - 1]));
+    for (id, play, idle) in [("play-day", Play::Day, "Play day"), ("play-year", Play::Year, "Play year")] {
+        let on = app.play == Some(play);
+        if let Some(e) = element(id) {
+            let _ = e.set_attribute("aria-pressed", if on { "true" } else { "false" });
+        }
+        set_text(id, if on { "Stop" } else { idle });
+    }
+    set_enabled("#sun-reset", settings.manual_sun.is_some());
+    for (value, method) in [("rt", Method::RayTraced), ("sm", Method::ShadowMap)] {
+        set_enabled(&format!("#shadow-mode option[value={value}]"), app.usable(method));
+    }
+
+    if let Some(list) = element("sun-info") {
+        let rows = app.sun.readout(&app.scene);
+        let html: String = rows.iter().map(|(name, value)| format!("<dt>{name}</dt><dd>{value}</dd>")).collect();
+        if list.inner_html() != html {
+            list.set_inner_html(&html);
+        }
+    }
+
+    show("heat-legend", settings.show_heatmap);
+    let (progress, max) = app.heat.status();
+    set_text("heat-progress", &progress);
+    set_text("heat-max", &max);
+
+    set_text("gpu", &app.gfx.gpu_name);
+    set_text("fps", &app.fps_text);
+    set_text("notice", &app.notice);
+}
+
+/// Keeps the "N" over the compass's north mark.
+pub fn place_north_label(at: Option<glam::Vec2>) {
+    show("north-label", at.is_some());
+    if let (Some(at), Some(label)) = (at, html_element("north-label")) {
+        let place = format!("translate({:.1}px, {:.1}px) translate(-50%, -50%)", at.x, at.y);
+        let _ = label.style().set_property("transform", &place);
+    }
+}
