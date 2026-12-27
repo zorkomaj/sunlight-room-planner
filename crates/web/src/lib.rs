@@ -3,6 +3,7 @@
 mod app;
 mod catalogue;
 mod demo;
+mod edges;
 mod editor;
 mod file;
 mod gesture;
@@ -12,12 +13,15 @@ mod heat;
 mod history;
 mod input;
 mod labels;
+mod layout;
 mod models;
 mod overlay;
 mod packs;
 mod storage;
 mod store;
 mod sun;
+mod timeline;
+mod toast;
 mod ui;
 
 use app::App;
@@ -77,14 +81,7 @@ fn schedule_frames() {
         return;
     }
     let tick = Closure::new(|time: f64| {
-        let reveal = with_app(|app| {
-            app.frame(time);
-            app.reveal.take()
-        });
-        // Outside the borrow: scrolling and opening dispatch events.
-        if let Some(Some(what)) = reveal {
-            ui::reveal(what);
-        }
+        with_app(|app| app.frame(time));
         request();
     });
     TICK.with(|cell| *cell.borrow_mut() = Some(tick));

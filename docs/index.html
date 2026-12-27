@@ -5,176 +5,263 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sunlight room planner</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=9b3440613df9">
-  <script type="module" src="main.js?v=9b3440613df9"></script>
+  <link rel="preload" href="fonts/BarlowSemiCondensed-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="style.css?v=40408d24f3f2">
+  <script type="module" src="main.js?v=40408d24f3f2"></script>
 </head>
 <body>
+  <header id="bar">
+    <h1>Sunlight room planner</h1>
+    <div class="group">
+      <button type="button" class="plain" id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+      <button type="button" class="plain" id="redo" title="Redo (Ctrl+Y)" disabled>Redo</button>
+    </div>
+    <div class="group">
+      <span class="tag" id="bar-shadows">Shadows</span>
+      <div class="seg" role="group" aria-labelledby="bar-shadows">
+        <button type="button" data-shadow="rt">Ray traced</button>
+        <button type="button" data-shadow="sm">Shadow map</button>
+      </div>
+    </div>
+    <div class="group">
+      <button type="button" id="heat-toggle" aria-pressed="false" title="Hours of direct sun on the floor over a year">Heat map</button>
+    </div>
+    <p id="status"><span id="fps"></span><span id="gpu"></span></p>
+  </header>
+
+  <aside id="left" class="panel" aria-label="Furniture">
+    <button type="button" class="rail" id="left-rail" aria-expanded="false" title="Show furniture (F)">
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5 8.5 6 4 10.5"/></svg>
+      <span class="rail-name">Furniture</span>
+    </button>
+    <div class="sheet">
+      <div class="head">
+        <h2>Furniture</h2>
+        <button type="button" class="fold" id="left-fold" title="Hide furniture (F)" aria-label="Hide furniture">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5 3.5 6 8 10.5"/></svg>
+        </button>
+      </div>
+      <div class="find">
+        <input type="search" id="catalogue-search" placeholder="Search furniture" aria-label="Search the catalogue" autocomplete="off">
+        <div class="tabs" id="catalogue-source" role="group" aria-label="Source"></div>
+      </div>
+      <div id="catalogue-list" class="scroll"></div>
+      <div class="shelf">
+        <details class="sec" id="models-group">
+          <summary>My models<span class="note" id="models-count"></span></summary>
+          <div class="body">
+            <div class="scroll" id="models-panel"></div>
+            <button type="button" class="primary wide" id="import-model">Import model&hellip;</button>
+            <p class="hint">GLB, glTF, OBJ or STL with the files they refer to. Or drop them on the 3D view.</p>
+            <input type="file" id="model-file" multiple accept=".glb,.gltf,.obj,.mtl,.stl,.bin,.png" hidden>
+          </div>
+        </details>
+        <details class="sec" id="objects-group" open>
+          <summary>In this room<span class="note" id="objects-count"></span></summary>
+          <div class="body">
+            <p class="hint" id="no-objects" hidden>The room is empty. Click an item above to add it.</p>
+            <div class="scroll rows" id="objects-panel"></div>
+            <button type="button" class="wide" id="add-box">Add plain box</button>
+          </div>
+        </details>
+        <p class="credits"><a href="models/CREDITS.txt" target="_blank" rel="noopener">Models by Kenney, Quaternius, Kay Lousberg (CC0)</a></p>
+      </div>
+    </div>
+  </aside>
+
   <main id="stage">
     <canvas id="view" tabindex="0" aria-label="3D view of the room"></canvas>
     <div id="north-label" hidden>N</div>
     <div id="labels"></div>
     <div id="heat-legend" hidden>
-      <div class="legend-head"><span>Direct sun per year</span><span id="heat-progress"></span></div>
+      <div class="legend-head"><strong>Direct sun per year</strong><span id="heat-progress"></span></div>
       <div id="heat-bar"></div>
       <div class="legend-head"><span>0 h</span><span id="heat-max"></span></div>
       <small id="heat-note"></small>
     </div>
+    <div id="toasts" aria-live="polite"></div>
+    <button type="button" id="help-toggle" aria-expanded="false" aria-controls="help" aria-label="Mouse and keyboard controls" title="Controls (?)">?</button>
+    <div id="help" role="dialog" aria-label="Mouse and keyboard controls" hidden>
+      <h2>Mouse</h2>
+      <dl>
+        <dt>Drag</dt><dd>Orbit</dd>
+        <dt>Right-drag, Shift-drag</dt><dd>Pan</dd>
+        <dt>Wheel</dt><dd>Zoom</dd>
+        <dt>Double-click</dt><dd>Frame the room</dd>
+        <dt>Click</dt><dd>Select furniture, floor, wall or window</dd>
+        <dt>Drag the sun</dt><dd>Place it by hand</dd>
+        <dt>Ctrl while dragging</dt><dd>Snap</dd>
+        <dt>Shift on a handle</dt><dd>Keep proportions</dd>
+      </dl>
+      <h2>Keyboard</h2>
+      <dl>
+        <dt><kbd>&larr;</kbd> <kbd>&uarr;</kbd> <kbd>&darr;</kbd> <kbd>&rarr;</kbd></dt><dd>Move 5 cm, with Shift 50 cm</dd>
+        <dt><kbd>PgUp</kbd> <kbd>PgDn</kbd></dt><dd>Raise, lower</dd>
+        <dt><kbd>R</kbd></dt><dd>Turn 90&deg;, with Shift the other way</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>D</kbd></dt><dd>Duplicate</dd>
+        <dt><kbd>Del</kbd></dt><dd>Delete the selection</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Deselect</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>Undo, redo</dd>
+        <dt><kbd>F</kbd></dt><dd>Furniture panel</dd>
+        <dt><kbd>S</kbd></dt><dd>Settings panel</dd>
+      </dl>
+    </div>
     <p id="load-error" role="alert" hidden></p>
   </main>
 
-  <aside id="panel" aria-label="Controls">
-    <div id="controls">
-      <header>
-        <h1>Sunlight room planner</h1>
-        <div class="history">
-          <button type="button" id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
-          <button type="button" id="redo" title="Redo (Ctrl+Y)" disabled>Redo</button>
-        </div>
-      </header>
-
-      <details class="group" id="sun-group" open>
-        <summary>Sun</summary>
-        <label class="row" for="time"><span>Time of day</span><output id="time-label" for="time"></output></label>
-        <input type="range" id="time" min="0" max="1439" step="1">
-        <label class="row" for="day"><span>Day of year</span><output id="day-label" for="day"></output></label>
-        <input type="range" id="day" min="1" max="365" step="1">
-        <div class="row">
-          <button type="button" id="play-day" aria-pressed="false">Play day</button>
-          <button type="button" id="play-year" aria-pressed="false">Play year</button>
-          <select id="play-speed" aria-label="Play speed">
-            <option value="0.25">&frac14;&times;</option>
-            <option value="0.5">&frac12;&times;</option>
-            <option value="1" selected>1&times;</option>
-            <option value="2">2&times;</option>
-            <option value="4">4&times;</option>
-          </select>
-        </div>
-        <button type="button" id="sun-reset">Return sun to its real path</button>
-        <dl id="sun-info"></dl>
-      </details>
-
-      <details class="group" id="location-group">
-        <summary>Location</summary>
-        <div class="grid">
-          <label>Latitude &deg;<input type="number" id="lat" min="-90" max="90" step="0.01"></label>
-          <label>Longitude &deg;<input type="number" id="lon" min="-180" max="180" step="0.01"></label>
-          <label>UTC offset h<input type="number" id="utc" min="-12" max="14" step="0.25"></label>
-          <label>Room bearing &deg;<input type="number" id="bearing" min="0" max="360" step="1"></label>
-        </div>
-      </details>
-
-      <details class="group" id="view-group" open>
-        <summary>View</summary>
-        <label class="row" for="shadow-mode"><span>Shadows</span>
-          <select id="shadow-mode">
-            <option value="rt">Ray traced</option>
-            <option value="sm">Shadow map</option>
-          </select>
-        </label>
-        <label class="check"><input type="checkbox" id="show-heat">Yearly sun heat map</label>
-        <label class="check"><input type="checkbox" id="show-sun">Sun, path and compass</label>
-        <p class="hint">Click a floor, window or object to select it, then drag its handles. Shift keeps proportions, Ctrl snaps. Keys: arrows, R, PageUp/PageDown, Ctrl+D, Delete, Esc.</p>
-      </details>
-
-      <details class="group" id="room-group" open>
-        <summary>Room</summary>
-        <label class="row"><span>Max ceiling height m</span>
-          <input type="number" id="max-ceiling" min="2.5" max="12" step="0.05">
-        </label>
-        <div id="sections-panel"></div>
-      </details>
-
-      <details class="group" id="windows-group" open>
-        <summary>Windows</summary>
-        <p class="hint">Offset is measured along the wall from the section&rsquo;s west or north corner.</p>
-        <p class="hint" id="no-windows" hidden>No windows yet.</p>
-        <div id="windows-panel"></div>
-        <div class="row">
-          <select id="window-section" aria-label="Section for the new window"></select>
-          <select id="window-side" aria-label="Side for the new window"></select>
-          <button type="button" id="add-window">Add window</button>
-        </div>
-      </details>
-
-      <details class="group" id="catalogue-group" open>
-        <summary>Catalogue</summary>
-        <div id="catalogue-panel">
-          <input type="search" id="catalogue-search" placeholder="Search" aria-label="Search the catalogue">
-          <div class="row">
-            <select id="catalogue-source" aria-label="Source"></select>
-            <select id="catalogue-category" aria-label="Category"></select>
-          </div>
-          <p class="hint" id="catalogue-count" role="status"></p>
-          <div id="catalogue-list"></div>
-          <button type="button" id="catalogue-more" hidden>Show more</button>
-          <p class="hint" id="catalogue-empty" hidden>Nothing matches.</p>
-          <p class="hint"><a href="models/CREDITS.txt" target="_blank" rel="noopener">Models: Kenney, Quaternius, Kay Lousberg (CC0)</a></p>
-        </div>
-      </details>
-
-      <details class="group" id="models-group" open>
-        <summary>My models</summary>
-        <div class="row">
-          <button type="button" id="import-model">Import model&hellip;</button>
-        </div>
-        <p class="hint">GLB, glTF, OBJ or STL, with the files they refer to. They can also be dropped on the 3D view.</p>
-        <p class="hint" id="no-models">No models yet.</p>
-        <div id="models-panel"></div>
-        <input type="file" id="model-file" multiple accept=".glb,.gltf,.obj,.mtl,.stl,.bin,.png" hidden>
-      </details>
-
-      <details class="group" id="objects-group" open>
-        <summary>Objects</summary>
-        <div class="row">
-          <button type="button" id="add-box">Add box</button>
-        </div>
-        <p class="hint" id="no-objects" hidden>The room is empty.</p>
-        <div id="objects-panel"></div>
-      </details>
-
-      <details class="group" id="selection-group" open hidden>
-        <summary>Selected object</summary>
-        <div id="selection-panel"></div>
-        <div id="model-options" hidden>
-          <div class="grid" id="model-choices">
-            <label>Up axis
-              <select id="model-up"><option value="y">Y</option><option value="z">Z</option></select>
-            </label>
-            <label>Units
-              <select id="model-unit">
-                <option value="auto">Auto</option>
-                <option value="m">Metres</option>
-                <option value="cm">Centimetres</option>
-                <option value="mm">Millimetres</option>
-                <option value="in">Inches</option>
-              </select>
-            </label>
-          </div>
-          <p class="hint" id="model-info"></p>
-        </div>
-      </details>
-
-      <details class="group" id="file-group" open>
-        <summary>File</summary>
-        <div class="row">
-          <button type="button" id="export-room">Export room</button>
-          <button type="button" id="import-room">Import room</button>
-        </div>
-        <div class="row">
-          <button type="button" id="export-bundle">Export with models</button>
-        </div>
-        <div class="row">
-          <button type="button" id="reset-room">Reset room</button>
-        </div>
-        <input type="file" id="import-file" accept=".json,application/json" hidden>
-      </details>
+  <section id="dock" aria-label="Date and time">
+    <output id="time-label" for="time"></output>
+    <div class="scale" id="time-scale">
+      <div class="marks" id="sun-marks">
+        <span id="mark-rise">Sunrise</span><span id="mark-noon">Solar noon</span><span id="mark-set">Sunset</span>
+      </div>
+      <div class="track" id="time-track"></div>
+      <div class="ticks" id="hour-ticks"></div>
+      <input type="range" id="time" min="0" max="1439" step="1" aria-label="Time of day">
     </div>
+    <output id="day-label" for="day"></output>
+    <div class="scale" id="day-scale" title="The filled area is the length of the day through the year">
+      <div class="track"><div id="day-curve"></div></div>
+      <div class="ticks" id="month-ticks"></div>
+      <input type="range" id="day" min="1" max="365" step="1" aria-label="Day of year">
+    </div>
+    <div class="foot">
+      <div class="group">
+        <button type="button" id="play-day" aria-pressed="false">Play day</button>
+        <button type="button" id="play-year" aria-pressed="false">Play year</button>
+        <select id="play-speed" aria-label="Play speed" title="Play speed">
+          <option value="0.25">&frac14;&times;</option>
+          <option value="0.5">&frac12;&times;</option>
+          <option value="1" selected>1&times;</option>
+          <option value="2">2&times;</option>
+          <option value="4">4&times;</option>
+        </select>
+      </div>
+      <button type="button" id="sun-reset" hidden>Return sun to its real path</button>
+      <dl id="sun-info">
+        <div><dt>Elevation</dt><dd id="sun-elevation"></dd></div>
+        <div><dt>Direction</dt><dd id="sun-direction"></dd></div>
+        <div class="event"><dt>Sunrise</dt><dd id="sunrise"></dd></div>
+        <div class="event extra"><dt>Noon</dt><dd id="noon"></dd></div>
+        <div class="event"><dt>Sunset</dt><dd id="sunset"></dd></div>
+      </dl>
+    </div>
+  </section>
 
-    <footer>
-      <p id="notice" role="status"></p>
-      <p><span id="gpu"></span></p>
-      <p><span id="fps"></span></p>
-    </footer>
+  <aside id="right" class="panel" aria-label="Settings">
+    <button type="button" class="rail" id="right-rail" aria-expanded="false" title="Show settings (S)">
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5 3.5 6 8 10.5"/></svg>
+      <span class="rail-name">Settings</span>
+      <span class="rail-selection" id="rail-selection" hidden></span>
+    </button>
+    <div class="sheet">
+      <div class="head">
+        <h2>Settings</h2>
+        <button type="button" class="fold" id="right-fold" title="Hide settings (S)" aria-label="Hide settings">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5 8.5 6 4 10.5"/></svg>
+        </button>
+      </div>
+      <div class="scroll" id="settings">
+        <details class="sec" id="selection-group" open>
+          <summary>Selection<span class="note" id="selection-what"></span></summary>
+          <div class="body">
+            <p class="hint" id="no-selection">Nothing selected. Click a piece of furniture, a wall or a window.</p>
+            <div id="selection-panel"></div>
+            <div id="section-editor"></div>
+            <div id="window-editor"></div>
+            <div id="model-options" hidden>
+              <div id="model-choices">
+                <label class="prop"><span>Up axis</span>
+                  <select id="model-up"><option value="y">Y</option><option value="z">Z</option></select>
+                </label>
+                <label class="prop"><span>Units</span>
+                  <select id="model-unit">
+                    <option value="auto">Auto</option>
+                    <option value="m">Metres</option>
+                    <option value="cm">Centimetres</option>
+                    <option value="mm">Millimetres</option>
+                    <option value="in">Inches</option>
+                  </select>
+                </label>
+              </div>
+              <p class="hint" id="model-info"></p>
+            </div>
+          </div>
+        </details>
+
+        <details class="sec" id="room-group" open>
+          <summary>Room</summary>
+          <div class="body">
+            <div class="rows" id="sections-panel"></div>
+            <div class="prop" id="add-beside">
+              <span>Add beside</span>
+              <div class="pair">
+                <select id="beside-section" aria-label="Section to add beside"></select>
+                <div class="seg even">
+                  <button type="button" data-side="North" title="Add a section to the north">N</button>
+                  <button type="button" data-side="East" title="Add a section to the east">E</button>
+                  <button type="button" data-side="South" title="Add a section to the south">S</button>
+                  <button type="button" data-side="West" title="Add a section to the west">W</button>
+                </div>
+              </div>
+            </div>
+            <label class="prop one"><span>Max ceiling</span>
+              <input type="number" id="max-ceiling" min="2.5" max="12" step="0.05"><em>m</em>
+            </label>
+          </div>
+        </details>
+
+        <details class="sec" id="windows-group" open>
+          <summary>Windows</summary>
+          <div class="body">
+            <p class="hint" id="no-windows" hidden>No windows yet, so no sun gets in.</p>
+            <div class="rows" id="windows-panel"></div>
+            <div class="add-window">
+              <select id="window-section" aria-label="Section for the new window"></select>
+              <select id="window-side" aria-label="Side for the new window"></select>
+              <button type="button" id="add-window">Add window</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="sec" id="location-group" open>
+          <summary>Location</summary>
+          <div class="body">
+            <label class="prop one"><span>Latitude</span><input type="number" id="lat" min="-90" max="90" step="0.01"><em>&deg; N</em></label>
+            <label class="prop one"><span>Longitude</span><input type="number" id="lon" min="-180" max="180" step="0.01"><em>&deg; E</em></label>
+            <label class="prop one"><span>UTC offset</span><input type="number" id="utc" min="-12" max="14" step="0.25"><em>h</em></label>
+            <label class="prop one" title="Turns the room against the compass"><span>Room bearing</span><input type="number" id="bearing" min="0" max="360" step="1"><em>&deg;</em></label>
+          </div>
+        </details>
+
+        <details class="sec" id="view-group" open>
+          <summary>View</summary>
+          <div class="body">
+            <div class="prop"><span>Shadows</span>
+              <div class="seg even" role="group" aria-label="Shadows">
+                <button type="button" data-shadow="rt">Ray traced</button>
+                <button type="button" data-shadow="sm">Shadow map</button>
+              </div>
+            </div>
+            <label class="check"><input type="checkbox" id="show-heat">Yearly sun heat map</label>
+            <label class="check"><input type="checkbox" id="show-sun">Sun, path and compass</label>
+          </div>
+        </details>
+
+        <details class="sec" id="file-group" open>
+          <summary>File</summary>
+          <div class="body">
+            <div class="actions">
+              <button type="button" class="primary" id="export-room">Export room</button>
+              <button type="button" id="import-room">Import room</button>
+              <button type="button" id="export-bundle">Export with models</button>
+              <button type="button" class="danger" id="reset-room">Reset room</button>
+            </div>
+            <input type="file" id="import-file" accept=".json,application/json" hidden>
+          </div>
+        </details>
+      </div>
+    </div>
   </aside>
 </body>
 </html>

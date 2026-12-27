@@ -6,6 +6,7 @@
 use crate::app::{App, Change, mesh_key};
 use crate::catalogue;
 use crate::storage::{self, Record};
+use crate::toast::Tone;
 use crate::{ui, window, with_app};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sunroom_import::{Extras, Imported, Options, import_with};
@@ -151,18 +152,14 @@ pub async fn next_frame() {
     let _ = JsFuture::from(painted).await;
 }
 
-/// Shows the lines in the notice, marked as an error when `error` is set.
+/// Shows the lines as one message, which stays when it is an error. No lines only end the
+/// message about progress.
 pub fn notify(lines: &[String], error: bool) {
-    let text = lines.join(" ");
-    with_app(|app| {
-        app.error_notice = if error { text.clone() } else { String::new() };
-        app.notice = text;
-        app.changed(Change::Selection);
-    });
+    with_app(|app| app.tell(lines.join(" "), if error { Tone::Error } else { Tone::Info }));
 }
 
 async fn progress(text: String) {
-    notify(&[text], false);
+    with_app(|app| app.tell(text, Tone::Progress));
     next_frame().await;
 }
 
@@ -212,7 +209,7 @@ fn extras_for(file: &str, extras: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)
 
 async fn import_files(files: Vec<File>) {
     let (mut lines, mut failed) = (Vec::new(), false);
-    let (mut models, mut extras) = (Vec::new(), Vec::new());
+    let (mut models, mut extras, mut added) = (Vec::new(), Vec::new(), Vec::new());
     for file in files {
         let name = file.name();
         if file.size() > MAX_FILE_BYTES {
@@ -282,8 +279,13 @@ async fn import_files(files: Vec<File>) {
             if !add_object(app, &record.key) {
                 lines.push(format!("{file_name}: the room is full, so it is only in My models."));
                 failed = true;
+            } else {
+                added.push(record.name.clone());
             }
         });
+    }
+    if !added.is_empty() {
+        lines.insert(0, format!("Added {}.", added.join(", ")));
     }
     notify(&lines, failed);
 }
@@ -373,8 +375,7 @@ async fn add_to_room(key: String) {
     with_app(|app| {
         let Some((name, triangles)) = app.library.entry(&key).map(|e| (e.name.clone(), e.triangles)) else { return };
         if !within_budget(app, &key, triangles) {
-            app.error_notice = too_many(&name);
-            app.notice = app.error_notice.clone();
+            app.tell(too_many(&name), Tone::Error);
         } else {
             add_object(app, &key);
         }
@@ -485,9 +486,10 @@ fn options_changed() {
 
 fn row(key: &str) -> String {
     format!(
-        "<div class=\"model\" data-key=\"{key}\"><div class=\"model-name\"></div><small></small>\
-         <div class=\"row\"><button type=\"button\" data-act=\"add\">Add to room</button>\
-         <button type=\"button\" data-act=\"delete\">Delete</button></div></div>"
+        "<div class=\"item\" data-key=\"{key}\">\
+         <button type=\"button\" class=\"pick\" data-act=\"add\" title=\"Add to the room\">\
+         <span class=\"model-name\"></span><span class=\"meta\"></span></button>\
+         <button type=\"button\" class=\"x\" data-act=\"delete\" title=\"Delete this model\" aria-label=\"Delete this model\">&times;</button></div>"
     )
 }
 
@@ -499,7 +501,7 @@ fn is_key(key: &str) -> bool {
 /// Fires no events, so it is safe while the app is borrowed.
 pub fn refresh(app: &App) {
     let shown: Vec<&ModelInfo> = app.library.entries.iter().filter(|e| is_key(&e.key)).collect();
-    ui::show("no-models", shown.is_empty());
+    ui::set_text("models-count", &shown.len().to_string());
     if let Some(list) = ui::element("models-panel") {
         let shape: String = shown.iter().map(|e| e.key.as_str()).collect::<Vec<_>>().join(" ");
         if list.get_attribute("data-shape").as_deref() != Some(&shape) {
@@ -512,8 +514,8 @@ pub fn refresh(app: &App) {
                 let selector = format!("#models-panel [data-key=\"{}\"] {part}", entry.key);
                 ui::document().query_selector(&selector).ok().flatten()
             };
-            let detail = format!("{} triangles \u{b7} used by {used}", entry.triangles);
-            for (part, text) in [(".model-name", &entry.name), ("small", &detail)] {
+            let detail = if used > 0 { format!("{used} in room") } else { String::new() };
+            for (part, text) in [(".model-name", &entry.name), (".meta", &detail)] {
                 if let Some(e) = find(part)
                     && e.text_content().as_deref() != Some(text)
                 {

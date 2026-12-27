@@ -1,8 +1,8 @@
-//! Sun direction, readout and the day's path for the current scene.
+//! Sun direction, light and the day's path for the current scene.
 
 use glam::Vec3;
 use sunroom_scene::{Scene, sun_dir_room};
-use sunroom_solar::{DayKind, day_arc, day_events, sun_position};
+use sunroom_solar::{day_arc, sun_position};
 
 pub struct Sun {
     /// Unit vector toward the sun, room frame.
@@ -58,27 +58,9 @@ impl Sun {
         Vec3::new(0.85, 0.50, 0.24).lerp(Vec3::new(1.05, 0.93, 0.72), k)
     }
 
-    /// Rows for the readout.
-    pub fn readout(&self, scene: &Scene) -> Vec<(&'static str, String)> {
-        let (l, t) = (&scene.location, &scene.time);
-        let events = day_events(l.lat_deg, l.lon_deg, t.year, t.day_of_year, l.utc_offset_hours);
-        let event = |minutes: Option<f64>| match (events.kind, minutes) {
-            (DayKind::PolarDay, _) => "up all day".to_string(),
-            (DayKind::PolarNight, _) => "down all day".to_string(),
-            (_, minutes) => minutes.map_or(String::new(), clock),
-        };
-        let mut rows = Vec::new();
-        if scene.settings.manual_sun.is_some() {
-            rows.push(("Position", "manual sun".to_string()));
-        }
-        rows.extend([
-            ("Sunrise", event(events.sunrise_min)),
-            ("Sunset", event(events.sunset_min)),
-            ("Solar noon", clock(events.solar_noon_min)),
-            ("Elevation", format!("{:.1}\u{b0}", self.elevation_deg)),
-            ("Direction", format!("{:.0}\u{b0} {}", self.azimuth_deg % 360.0, compass_name(self.azimuth_deg))),
-        ]);
-        rows
+    /// The compass direction, in degrees and by name.
+    pub fn direction(&self) -> String {
+        format!("{:.0}\u{b0} {}", self.azimuth_deg % 360.0, compass_name(self.azimuth_deg))
     }
 }
 

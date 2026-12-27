@@ -38,11 +38,13 @@ void main() {
         sun = facing * sunVisible(vPos, n);
     }
 
-    vec3 albedo = pow(vColor.rgb * uTint, vec3(2.2));
+    // The floor as pale oak, so that the room sits well on the paper around it.
+    vec3 tone = tag == 0 ? vec3(1.15, 1.25, 1.34) : vec3(1.0);
+    vec3 albedo = pow(vColor.rgb * uTint * tone, vec3(2.2));
     vec3 sky = mix(vec3(0.31, 0.29, 0.28), vec3(0.42, 0.46, 0.52), 0.5 + 0.5 * n.y);
     // Walls (1) and ceiling (2) get a warmer, lighter fill, as if lit by the room itself.
     if (tag == 1 || tag == 2) {
-        sky = tag == 1 ? vec3(0.66, 0.61, 0.53) : vec3(0.70, 0.66, 0.58);
+        sky = tag == 1 ? vec3(0.68, 0.655, 0.60) : vec3(0.72, 0.70, 0.65);
     }
     // A little side light, so that neighbouring walls do not merge.
     sky *= 1.0 + 0.10 * n.x + 0.05 * n.z;

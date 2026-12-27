@@ -1,9 +1,9 @@
 //! The drag handles of the selection: where they are, which one is under the pointer and how they
 //! are drawn. They keep their size on screen and are picked in screen space.
 
-use crate::app::{App, RoomSel};
+use crate::app::{App, BLUE, PAPER, RoomSel};
 use crate::overlay::Overlay;
-use glam::{Quat, Vec2, Vec3, Vec4};
+use glam::{Quat, Vec2, Vec3};
 use sunroom_scene::{Object, Section, Side, window_quad};
 
 /// How close in CSS pixels the pointer has to be.
@@ -158,30 +158,28 @@ pub fn nearest(app: &App, at: Vec2) -> Option<Handle> {
 }
 
 pub fn draw(app: &App, overlay: &mut Overlay, scale: f32) {
-    let dark = Vec4::new(0.08, 0.09, 0.11, 1.0);
     for h in handles(app) {
         let at = app.at_screen(h.screen, h.anchor);
-        let color = match h.kind {
-            Kind::Rotate => Vec4::new(0.30, 0.66, 1.0, 1.0),
-            Kind::Lift | Kind::SectionHeight => Vec4::new(0.36, 0.86, 0.45, 1.0),
-            Kind::SectionMove => Vec4::new(0.30, 0.66, 1.0, 1.0),
-            _ => Vec4::new(1.0, 0.97, 0.90, 1.0),
-        };
         if let Some(from) = h.stem {
-            overlay.line(from, at, 1.5 * scale, color, true);
+            overlay.line(from, at, 1.0 * scale, BLUE, true);
         }
-        overlay.disc(at, 7.0 * scale, dark, dark);
-        overlay.disc(at, 5.0 * scale, color, color);
+        // Sizes are hollow; what moves or turns the whole thing is filled.
+        let moves = matches!(h.kind, Kind::Rotate | Kind::Lift | Kind::SectionMove);
+        overlay.disc(at, 7.5 * scale, PAPER, PAPER);
+        overlay.disc(at, 6.0 * scale, BLUE, BLUE);
+        if !moves {
+            overlay.disc(at, 4.5 * scale, PAPER, PAPER);
+        }
         // Arrow heads on the handles that go up and down, a ring on the one that turns.
         match h.kind {
             Kind::Lift | Kind::SectionHeight => {
-                let tip = app.at_screen(h.screen - Vec2::new(0.0, 13.0), h.anchor);
+                let tip = app.at_screen(h.screen - Vec2::new(0.0, 14.0), h.anchor);
                 for x in [-5.0, 5.0] {
-                    let wing = app.at_screen(h.screen + Vec2::new(x, -7.0), h.anchor);
-                    overlay.line(wing, tip, 2.0 * scale, color, true);
+                    let wing = app.at_screen(h.screen + Vec2::new(x, -9.0), h.anchor);
+                    overlay.line(wing, tip, 1.5 * scale, BLUE, true);
                 }
             }
-            Kind::Rotate => overlay.disc(at, 2.0 * scale, dark, dark),
+            Kind::Rotate => overlay.disc(at, 2.5 * scale, PAPER, PAPER),
             _ => {}
         }
     }

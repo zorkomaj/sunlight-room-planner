@@ -52,10 +52,14 @@ With `--sheet <folder>` it also writes large labelled contact sheets for checkin
 
 ## Controls
 
+Furniture is on the left, settings on the right, date and time below the view. The panels fold away
+with F and S; what is open is remembered in the browser.
+
 - Drag: orbit. Right-drag or Shift+drag: pan. Wheel: zoom. Double-click: frame the room.
-- Click an object to select it, then drag it; hold Ctrl to snap to 5 cm. Delete removes it, Escape
-  deselects.
+- Click furniture, a floor, a wall or a window to select it, then drag it or its handles; hold Ctrl
+  to snap. Delete removes it, Escape deselects.
 - Drag the sun to place it by hand.
+- The ? button in the view lists all mouse and keyboard controls.
 
 ## Layout
 

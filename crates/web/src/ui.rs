@@ -1,13 +1,12 @@
-//! The panel. Each control is one [`bind`] line: how to read the app, how to write it, and what
-//! the edit changes. [`refresh`] pushes the state back into the controls.
+//! The controls. Each is one [`bind`] line: how to read the app, how to write it, and what the edit
+//! changes. [`refresh`] pushes the state back into the controls.
 
-use crate::app::{App, Change, Play, Reveal};
+use crate::app::{App, Change, Play};
 use crate::gfx::Method;
-use crate::{catalogue, editor, file, heat, models, sun, window, with_app};
+use crate::{catalogue, editor, file, heat, layout, models, timeline, toast, window, with_app};
 use std::cell::RefCell;
 use std::rc::Rc;
 use sunroom_scene::{Scene, ShadowMode};
-use sunroom_solar::{days_in_year, month_day};
 use wasm_bindgen::convert::FromWasmAbi;
 use wasm_bindgen::prelude::*;
 use web_sys::{
@@ -203,15 +202,32 @@ pub fn set_text(id: &str, text: &str) {
     }
 }
 
-pub fn show(id: &str, visible: bool) {
+/// Sets an attribute if it has another value, so that nothing is styled again for no reason.
+pub fn set_attr(e: &Element, name: &str, value: &str) {
+    if e.get_attribute(name).as_deref() != Some(value) {
+        let _ = e.set_attribute(name, value);
+    }
+}
+
+pub fn set_class(e: &Element, name: &str, on: bool) {
+    let _ = e.class_list().toggle_with_force(name, on);
+}
+
+pub fn set_style(id: &str, property: &str, value: &str) {
     if let Some(e) = html_element(id) {
-        let _ = if visible { e.remove_attribute("hidden") } else { e.set_attribute("hidden", "") };
+        let _ = e.style().set_property(property, value);
+    }
+}
+
+pub fn show(id: &str, visible: bool) {
+    if let Some(e) = element(id) {
+        let _ = e.toggle_attribute_with_force("hidden", !visible);
     }
 }
 
 pub fn set_enabled(selector: &str, enabled: bool) {
     if let Ok(Some(e)) = document().query_selector(selector) {
-        let _ = if enabled { e.remove_attribute("disabled") } else { e.set_attribute("disabled", "") };
+        let _ = e.toggle_attribute_with_force("disabled", !enabled);
     }
 }
 
@@ -239,16 +255,26 @@ pub fn init() {
     sun_control("bearing", Location, |s| s.location.bearing_deg, |s, v| s.location.bearing_deg = v);
     bind_check("show-heat", Settings, |s| s.settings.show_heatmap, |s, v| s.settings.show_heatmap = v);
     bind_check("show-sun", Settings, |s| s.settings.show_sun, |s, v| s.settings.show_sun = v);
-    bind(
-        "shadow-mode",
-        Settings,
-        |app| if app.method() == Method::RayTraced { "rt" } else { "sm" }.into(),
-        |app, text| {
-            app.scene.settings.shadow_mode =
-                if text == "rt" { ShadowMode::RayTraced } else { ShadowMode::ShadowMap };
-            true
-        },
-    );
+    for button in all("[data-shadow]") {
+        let traced = button.get_attribute("data-shadow").as_deref() == Some("rt");
+        listen(&button, "click", move |_: Event| {
+            with_app(|app| {
+                app.edit_field("shadow-mode", |app| {
+                    app.scene.settings.shadow_mode =
+                        if traced { ShadowMode::RayTraced } else { ShadowMode::ShadowMap };
+                    app.changed(Settings);
+                });
+            });
+        });
+    }
+    on_click("heat-toggle", || {
+        with_app(|app| {
+            app.edit_field("show-heat", |app| {
+                app.scene.settings.show_heatmap = !app.scene.settings.show_heatmap;
+                app.changed(Settings);
+            });
+        });
+    });
     bind(
         "play-speed",
         Settings,
@@ -292,70 +318,86 @@ pub fn init() {
     on_click("redo", || {
         with_app(App::redo);
     });
+    toast::init();
+    timeline::init();
+    layout::init();
     editor::init();
     catalogue::init();
     file::init();
     models::init();
 
-    if let Some(bar) = html_element("heat-bar") {
-        let _ = bar.style().set_property("background", &heat::css_gradient());
+    set_style("heat-bar", "background", &heat::css_gradient());
+    if let Some(name) = with_app(|app| app.gfx.gpu_name.clone()) {
+        set_text("gpu", &short_gpu(&name));
+        if let Some(status) = element("status") {
+            set_attr(&status, "title", &name);
+        }
+    }
+    layout::ready();
+}
+
+/// The part of a WebGL renderer string that names the chip:
+/// "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A7A8) Direct3D11 vs_5_0 ps_5_0, D3D11)".
+fn short_gpu(name: &str) -> String {
+    let inner = name.strip_prefix("ANGLE (").unwrap_or(name);
+    let chip = inner.split(", ").nth(1).unwrap_or(inner);
+    let chip = chip.split(" (0x").next().unwrap_or(chip).split(" Direct3D").next().unwrap_or(chip);
+    chip.replace("(R)", "").replace("(TM)", "").replace("ANGLE Metal Renderer: ", "")
+}
+
+/// Shows the time and the sun: all that playback changes.
+pub fn refresh_time(app: &App) {
+    timeline::refresh(app);
+    set_enabled("#undo", app.history.can_undo());
+    set_enabled("#redo", app.history.can_redo());
+}
+
+pub fn frame_time(interval_ms: f64, work_ms: f64) {
+    set_text("fps", &format!("{interval_ms:.1} ms"));
+    if let Some(e) = element("fps") {
+        let fps = 1000.0 / interval_ms.max(0.1);
+        set_attr(&e, "title", &format!("{fps:.0} frames per second, {work_ms:.1} ms of work in each"));
     }
 }
 
-/// Shows the app's state in the panel. Fires no events, so it is safe while the app is borrowed.
+/// Shows the app's state in the panels. Fires no events, so it is safe while the app is borrowed.
 pub fn refresh(app: &App) {
     let focused = document().active_element();
-    // Before the values are written, so that day 366 is not cut off.
-    if let Some(day) = element("day") {
-        let _ = day.set_attribute("max", &days_in_year(app.scene.time.year).to_string());
-    }
-    let all = BINDINGS.with_borrow(Vec::clone);
-    for (id, get) in all {
+    let bound = BINDINGS.with_borrow(Vec::clone);
+    for (id, get) in bound {
         let Some(e) = element(&id) else { continue };
         if focused.as_ref() != Some(&e) || !is_text_entry(&e) {
             write(&e, &get(app));
         }
     }
-
-    let (time, settings) = (&app.scene.time, &app.scene.settings);
-    set_text("time-label", &sun::clock(time.minutes));
-    const MONTHS: [&str; 12] =
-        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let (month, day) = month_day(time.year, time.day_of_year);
-    set_text("day-label", &format!("{day} {}", MONTHS[month as usize - 1]));
-    for (id, play, idle) in [("play-day", Play::Day, "Play day"), ("play-year", Play::Year, "Play year")] {
-        let on = app.play == Some(play);
-        if let Some(e) = element(id) {
-            let _ = e.set_attribute("aria-pressed", if on { "true" } else { "false" });
-        }
-        set_text(id, if on { "Stop" } else { idle });
-    }
-    set_enabled("#sun-reset", settings.manual_sun.is_some());
-    set_enabled("#undo", app.history.can_undo());
-    set_enabled("#redo", app.history.can_redo());
+    refresh_time(app);
     editor::refresh(app);
     models::refresh(app);
-    for (value, method) in [("rt", Method::RayTraced), ("sm", Method::ShadowMap)] {
-        set_enabled(&format!("#shadow-mode option[value={value}]"), app.usable(method));
+    for button in all("[data-shadow]") {
+        let traced = button.get_attribute("data-shadow").as_deref() == Some("rt");
+        let method = if traced { Method::RayTraced } else { Method::ShadowMap };
+        set_attr(&button, "aria-pressed", if app.method() == method { "true" } else { "false" });
+        let _ = button.toggle_attribute_with_force("disabled", !app.usable(method));
     }
-
-    if let Some(list) = element("sun-info") {
-        let rows = app.sun.readout(&app.scene);
-        let html: String = rows.iter().map(|(name, value)| format!("<dt>{name}</dt><dd>{value}</dd>")).collect();
-        if list.inner_html() != html {
-            list.set_inner_html(&html);
-        }
+    let heat = app.scene.settings.show_heatmap;
+    if let Some(e) = element("heat-toggle") {
+        set_attr(&e, "aria-pressed", if heat { "true" } else { "false" });
     }
-
-    show("heat-legend", settings.show_heatmap);
+    show("heat-legend", heat);
     heat_legend(app);
+}
 
-    set_text("gpu", &app.gfx.gpu_name);
-    set_text("fps", &app.fps_text);
-    set_text("notice", &app.notice);
-    if let Some(e) = element("notice") {
-        let error = !app.notice.is_empty() && app.notice == app.error_notice;
-        let _ = e.class_list().toggle_with_force("error", error);
+/// Lets the lines and labels over the view follow the dark ground of the night.
+pub fn set_night(night: bool) {
+    if let Some(stage) = element("stage") {
+        set_class(&stage, "night", night);
+    }
+}
+
+/// Scrolls the settings to the selection. A panel or section the user shut stays shut.
+pub fn reveal_selection() {
+    if let Some(settings) = element("settings") {
+        settings.set_scroll_top(0);
     }
 }
 
@@ -370,7 +412,7 @@ pub fn heat_legend(app: &App) {
 pub fn place_north_label(at: Option<glam::Vec2>) {
     show("north-label", at.is_some());
     if let (Some(at), Some(label)) = (at, html_element("north-label")) {
-        let place = format!("translate({:.1}px, {:.1}px) translate(-50%, -50%)", at.x, at.y);
+        let place = format!("translate({:.0}px, {:.0}px) translate(-50%, -50%)", at.x, at.y);
         let _ = label.style().set_property("transform", &place);
     }
 }
@@ -396,23 +438,7 @@ pub fn place_labels(labels: &[(glam::Vec2, String)]) {
         if label.text_content().as_deref() != Some(text) {
             label.set_text_content(Some(text));
         }
-        let place = format!("translate({:.1}px, {:.1}px) translate(-50%, -50%)", at.x, at.y);
+        let place = format!("translate({:.0}px, {:.0}px) translate(-50%, -50%)", at.x, at.y);
         let _ = label.style().set_property("transform", &place);
-    }
-}
-
-/// Opens the panel group of a selection and scrolls to it. Dispatches events, so it must run while
-/// the app is not borrowed.
-pub fn reveal(what: Reveal) {
-    let (group, target) = match what {
-        Reveal::Object => ("selection-group", "#selection-group".to_string()),
-        Reveal::Section(id) => ("room-group", format!("#sections-panel [data-id=\"{id}\"]")),
-        Reveal::Window(id) => ("windows-group", format!("#windows-panel [data-id=\"{id}\"]")),
-    };
-    if let Some(group) = element(group) {
-        let _ = group.set_attribute("open", "");
-    }
-    if let Ok(Some(e)) = document().query_selector(&target) {
-        e.scroll_into_view_with_bool(false);
     }
 }

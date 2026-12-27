@@ -16,7 +16,7 @@ pub fn collect(app: &App) -> Vec<(Vec2, String)> {
     if let Some(o) = app.selected.and_then(|id| app.scene.object(id)) {
         let [w, h, d] = o.size;
         let top = Vec3::from(o.pos) + Vec3::Y * h;
-        add(top, Vec2::new(0.0, -64.0), format!("{w:.2} \u{d7} {d:.2} \u{d7} {h:.2} m"));
+        add(top, Vec2::new(0.0, -64.0), format!("{w:.2} \u{d7} {h:.2} \u{d7} {d:.2} m"));
     }
     match app.room_sel {
         Some(RoomSel::Section(id)) => {
@@ -32,7 +32,11 @@ pub fn collect(app: &App) -> Vec<(Vec2, String)> {
             for (p, length) in [(near(Side::North, Side::South), s.w), (near(Side::West, Side::East), s.d)] {
                 // Just outside the edge, clear of its handle.
                 let outward = match (app.to_screen(p), center) {
-                    (Some(a), Some(b)) => (a - b).normalize_or(Vec2::Y) * 26.0,
+                    (Some(a), Some(b)) => {
+                        let way = (a - b).normalize_or(Vec2::Y);
+                        // Labels are wider than high.
+                        way * (26.0 + 16.0 * way.x.abs())
+                    }
                     _ => Vec2::ZERO,
                 };
                 add(p, outward, format!("{length:.2} m"));

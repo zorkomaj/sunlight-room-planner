@@ -66,13 +66,13 @@ impl Overlay {
         }
     }
 
-    pub fn triangle(&mut self, corners: [Vec3; 3], color: Vec4) {
+    pub fn triangle(&mut self, corners: [Vec3; 3], color: Vec4, on_top: bool) {
         let points = corners.map(|p| self.view_proj * p.extend(1.0));
         if points.iter().any(|p| p.w < NEAR_W) {
             return;
         }
         for v in points {
-            self.tested.extend(v.to_array().into_iter().chain(color.to_array()));
+            self.list(on_top).extend(v.to_array().into_iter().chain(color.to_array()));
         }
     }
 }

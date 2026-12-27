@@ -1,16 +1,17 @@
 //! Application state. The controls and the canvas input edit `scene`, `camera` or `selected` and
 //! then call [`App::changed`]; everything derived is rebuilt once, in the next frame.
 
-use crate::gfx::{Build, DrawItem, Frame, Gfx, Method};
+use crate::gfx::{Backdrop, Build, DrawItem, Frame, Gfx, Method};
 use crate::heat::HeatRunner;
 use crate::history::History;
 use crate::models::Library;
 use crate::gesture::Drag;
-use crate::{handles, labels};
+use crate::{edges, handles, labels};
 use crate::overlay::Overlay;
 use crate::packs::{self, Packs};
 use crate::store::{self, Hooks};
 use crate::sun::Sun;
+use crate::toast::{self, Tone};
 use crate::{now, ui};
 use glam::{Affine3A, Mat4, Vec2, Vec3, Vec4};
 use std::collections::{HashMap, HashSet};
@@ -34,6 +35,13 @@ const MOVING_MS: f64 = 200.0;
 /// Mesh index of the room shell and of the unit box.
 const SHELL: usize = 0;
 const BOX: usize = 1;
+
+/// Line colours over the 3D view, the same as in style.css: blue is the selection, amber the sun.
+pub const BLUE: Vec4 = Vec4::new(0.114, 0.333, 0.647, 1.0);
+pub const PAPER: Vec4 = Vec4::new(0.98, 0.973, 0.953, 1.0);
+const INK: Vec4 = Vec4::new(0.11, 0.118, 0.125, 1.0);
+const SUN: Vec4 = Vec4::new(1.0, 0.79, 0.24, 1.0);
+const AMBER: Vec4 = Vec4::new(0.90, 0.62, 0.08, 1.0);
 
 /// What an edit touched.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,14 +69,6 @@ pub enum Play {
 /// A part of the room that is selected, as opposed to an object.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RoomSel {
-    Section(u32),
-    Window(u32),
-}
-
-/// A panel entry to open and scroll to, once the app is no longer borrowed.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Reveal {
-    Object,
     Section(u32),
     Window(u32),
 }
@@ -108,7 +108,8 @@ pub struct App {
     /// The selected object. Never set together with `room_sel`.
     pub selected: Option<u32>,
     pub room_sel: Option<RoomSel>,
-    pub reveal: Option<Reveal>,
+    /// Something was picked in the 3D view: bring its settings into sight.
+    reveal: bool,
     pub drag: Drag,
     /// The windows as they were when the held section handle was grabbed.
     pub windows_before: Vec<Window>,
@@ -122,11 +123,10 @@ pub struct App {
     pub play_speed: f64,
     /// Derived from the scene; up to date after each frame.
     pub shell: Shell,
+    edges: Vec<edges::Edge>,
     pub sun: Sun,
-    /// Shown in the panel until replaced.
-    pub notice: String,
-    /// The notice is shown as an error while it equals this.
-    pub error_notice: String,
+    /// Messages to show with the next frame.
+    toasts: Vec<(String, Tone)>,
     pub library: Library,
     pub packs: Packs,
     pub heat: HeatRunner,
@@ -135,7 +135,6 @@ pub struct App {
     pub lost: bool,
     /// Canvas size in CSS pixels.
     pub view_size: Vec2,
-    pub fps_text: String,
 
     meshes: Meshes,
     tlas: Tlas,
@@ -144,6 +143,8 @@ pub struct App {
     dirty: Dirty,
     redraw: bool,
     ui_dirty: bool,
+    /// Only the time and the sun changed.
+    time_dirty: bool,
     save_at: Option<f64>,
     pub persist: bool,
     day_fraction: f64,
@@ -182,7 +183,7 @@ impl App {
             selected: hooks.select.and_then(|i| scene.objects.get(i)).map(|o| o.id),
             room_sel: (hooks.sel_window.and_then(|i| scene.windows.get(i)).map(|w| RoomSel::Window(w.id)))
                 .or_else(|| hooks.sel_section.and_then(|i| scene.sections.get(i)).map(|s| RoomSel::Section(s.id))),
-            reveal: None,
+            reveal: false,
             drag: Drag::None,
             windows_before: Vec::new(),
             camera_goal: None,
@@ -190,16 +191,15 @@ impl App {
             framed: (scene.sections.len(), shell.bounds_min, shell.bounds_max),
             play: None,
             play_speed: 1.0,
+            edges: edges::of(&shell.mesh),
             shell,
-            notice: String::new(),
-            error_notice: String::new(),
+            toasts: load_failure.map(|text| (text.into(), Tone::Error)).into_iter().collect(),
             library: Library::default(),
             packs: Packs::default(),
             heat: HeatRunner::new(),
             gfx,
             lost: false,
             view_size: Vec2::ONE,
-            fps_text: String::new(),
             gpu_scene: pack(&blases, &tlas),
             meshes: Meshes { index: HashMap::from([("box".into(), BOX)]), blases, free: Vec::new() },
             tlas,
@@ -207,6 +207,7 @@ impl App {
             dirty: Dirty { shell: true, objects: true, meshes: true, sun: true },
             redraw: true,
             ui_dirty: true,
+            time_dirty: true,
             save_at: None,
             persist: !hooks.any,
             day_fraction: 0.0,
@@ -219,15 +220,6 @@ impl App {
             first_draw_ms: None,
             status: String::new(),
             scene,
-        };
-        if let Some(notice) = load_failure {
-            app.error_notice = notice.into();
-            app.notice = notice.into();
-        }
-        app.reveal = match app.room_sel {
-            Some(RoomSel::Section(id)) => Some(Reveal::Section(id)),
-            Some(RoomSel::Window(id)) => Some(Reveal::Window(id)),
-            None => app.selected.map(|_| Reveal::Object),
         };
         app.resize();
         app.camera.yaw = hooks.yaw_deg.map_or(app.camera.yaw, f32::to_radians);
@@ -245,7 +237,8 @@ impl App {
             self.camera_moved_at = now();
             return;
         }
-        self.ui_dirty = true;
+        self.time_dirty = true;
+        self.ui_dirty |= kind != Change::Sun;
         if kind == Change::Selection {
             return;
         }
@@ -287,17 +280,15 @@ impl App {
         }
     }
 
-    /// Like [`App::select`] for a click in the 3D view: the panel follows.
+    /// Like [`App::select`] for a click in the 3D view: the settings follow.
     pub fn select_seen(&mut self, object: Option<u32>, room: Option<RoomSel>) {
-        if (self.selected, self.room_sel) == (object, room) {
-            return;
-        }
-        self.reveal = match room {
-            Some(RoomSel::Section(id)) => Some(Reveal::Section(id)),
-            Some(RoomSel::Window(id)) => Some(Reveal::Window(id)),
-            None => object.map(|_| Reveal::Object),
-        };
+        self.reveal = (self.selected, self.room_sel) != (object, room);
         self.select(object, room);
+    }
+
+    /// Shows a message with the next frame.
+    pub fn tell(&mut self, text: impl Into<String>, tone: Tone) {
+        self.toasts.push((text.into(), tone));
     }
 
     /// Puts the default room in place; one undo brings back everything.
@@ -346,7 +337,7 @@ impl App {
         }
         self.restore(scene);
         self.save_at = None;
-        self.notice = "Room updated from another tab".into();
+        self.tell("Room updated from another tab.", Tone::Info);
     }
 
     fn restore(&mut self, scene: Scene) {
@@ -360,7 +351,7 @@ impl App {
     /// Selects an object that was just added; `id` 0 means the room is full.
     pub fn select_new(&mut self, id: u32) {
         if id == 0 {
-            self.notice = "The room is full: no more objects can be added.".into();
+            self.tell("The room is full: no more objects can be added.", Tone::Error);
         } else {
             (self.selected, self.room_sel) = (Some(id), None);
         }
@@ -415,7 +406,7 @@ impl App {
             && self.meshes.index.contains_key(key)
             && let Err(e) = self.register_mesh(key, &mesh)
         {
-            self.notice = format!("Could not load {key}: {e}");
+            self.tell(format!("Could not load {key}: {e}"), Tone::Error);
         }
     }
 
@@ -482,14 +473,12 @@ impl App {
             }
             if let Some(mesh) = self.source_mesh(&key) {
                 if let Err(e) = self.register_mesh(&key, &mesh) {
-                    self.notice = format!("Could not load {key}: {e}");
+                    self.tell(format!("Could not load {key}: {e}"), Tone::Error);
                 }
             } else if key.starts_with("pack:")
                 && let Some(notice) = self.packs.want(&key)
             {
-                self.error_notice = notice.into();
-                self.notice = notice.into();
-                self.ui_dirty = true;
+                self.tell(notice, Tone::Error);
             }
         }
     }
@@ -498,6 +487,7 @@ impl App {
     fn update(&mut self) {
         if self.dirty.shell {
             self.shell = build_shell(&self.scene);
+            self.edges = edges::of(&self.shell.mesh);
             let mesh = &self.shell.mesh;
             self.gfx.replace_mesh(SHELL, mesh);
             self.meshes.blases[SHELL] = Blas::build(&mesh.positions, &mesh.indices);
@@ -690,11 +680,11 @@ impl App {
                 Build::Failed(log) => {
                     let line = format!("sunroom: {method:?} program failed: {log}");
                     web_sys::console::error_1(&line.into());
-                    self.notice = match method {
+                    let text = match method {
                         Method::RayTraced => "Ray tracing does not work on this GPU; using the shadow map.",
                         Method::ShadowMap => "The shadow map does not work on this GPU; using ray tracing.",
-                    }
-                    .into();
+                    };
+                    self.tell(text, Tone::Error);
                 }
                 Build::Pending => {}
             }
@@ -724,12 +714,22 @@ impl App {
             self.redraw = false;
             ui::place_north_label(self.north_label());
             ui::place_labels(&labels::collect(self));
+            ui::set_night(self.night_to_day() < 0.5);
             self.measure(dt, now() - begin, time);
         }
         self.drew_last = drew;
 
+        let time = std::mem::take(&mut self.time_dirty);
         if std::mem::take(&mut self.ui_dirty) {
             ui::refresh(self);
+        } else if time {
+            ui::refresh_time(self);
+        }
+        if std::mem::take(&mut self.reveal) {
+            ui::reveal_selection();
+        }
+        for (text, tone) in std::mem::take(&mut self.toasts) {
+            toast::show(&text, tone);
         }
         self.publish_status();
         if self.save_at.is_some_and(|at| begin >= at) {
@@ -765,8 +765,7 @@ impl App {
     /// Writes a pending change to the browser storage.
     pub fn save_now(&mut self) {
         if self.save_at.take().is_some() && self.persist && !store::save(&self.scene) {
-            self.notice = "The browser refused to save the room.".into();
-            self.ui_dirty = true;
+            self.tell("The browser refused to save the room.", Tone::Error);
         }
     }
 
@@ -780,13 +779,7 @@ impl App {
         self.work_ms += (work - self.work_ms) * 0.1;
         if time - self.fps_at > 250.0 {
             self.fps_at = time;
-            self.fps_text = format!(
-                "{:.0} fps, {:.1} ms per frame, {:.1} ms CPU",
-                1000.0 / self.interval_ms.max(0.1),
-                self.interval_ms,
-                self.work_ms
-            );
-            self.ui_dirty = true;
+            ui::frame_time(self.interval_ms, self.work_ms);
         }
     }
 
@@ -821,7 +814,7 @@ impl App {
                 mesh: self.mesh_of(o),
                 model: Mat4::from(matrix),
                 tint: Vec3::from(o.color),
-                highlight: if selected { Vec4::new(1.0, 0.72, 0.2, 0.22) } else { Vec4::ZERO },
+                highlight: if selected { BLUE.truncate().extend(0.14) } else { Vec4::ZERO },
                 cull: false,
             });
         }
@@ -833,7 +826,7 @@ impl App {
             sun_dir: self.sun.dir,
             sun_color: self.sun.color(),
             ambient: 0.7 + 0.3 * day,
-            background: Vec3::new(0.20, 0.24, 0.32).lerp(Vec3::new(0.70, 0.81, 0.91), day),
+            backdrop: self.backdrop(),
             items: &items,
             bounds,
             show_heat: self.scene.settings.show_heatmap,
@@ -847,6 +840,25 @@ impl App {
             self.first_draw_ms = Some(now() - begin);
         }
         drew
+    }
+
+    /// 0 in the dark, 1 once the sun is up.
+    fn night_to_day(&self) -> f32 {
+        ((self.sun.elevation_deg as f32 + 9.0) / 9.0).clamp(0.0, 1.0)
+    }
+
+    /// The surroundings of the room: blue-grey at night, warm at low sun, pale and cool at noon.
+    fn backdrop(&self) -> Backdrop {
+        let tones = |sky: [f32; 3], horizon: [f32; 3], ground: [f32; 3]| [sky, horizon, ground].map(Vec3::from);
+        let night = tones([0.17, 0.20, 0.25], [0.25, 0.28, 0.335], [0.205, 0.235, 0.285]);
+        let low = tones([0.90, 0.88, 0.86], [0.975, 0.915, 0.83], [0.905, 0.875, 0.835]);
+        let noon = tones([0.895, 0.915, 0.925], [0.955, 0.955, 0.945], [0.915, 0.913, 0.90]);
+        let noonward = ((self.sun.elevation_deg as f32 - 4.0) / 22.0).clamp(0.0, 1.0);
+        let dawn = self.night_to_day();
+        let [sky, horizon, ground] = std::array::from_fn(|i| night[i].lerp(low[i].lerp(noon[i], noonward), dawn));
+        let (center, radius) = self.dome();
+        let ink = PAPER.lerp(INK, dawn).truncate();
+        Backdrop { sky, horizon, ground, ink, center: Vec3::new(center.x, radius, center.z) }
     }
 
     /// Corners of the object's bounding box in the room, slightly enlarged.
@@ -873,30 +885,29 @@ impl App {
     }
 
     fn add_overlay(&self, overlay: &mut Overlay, scale: f32) {
-        // A frame around every window that can be seen.
         let eye = self.camera.eye();
+        edges::draw(&self.edges, overlay, eye, 1.0 * scale, INK.truncate().extend(0.7));
+        // A frame around every window that can be seen.
         for opening in &self.shell.openings {
             let inward = opening.u.cross(opening.v).normalize_or_zero();
             if inward.dot(eye - opening.origin) > 0.0 {
-                let color = Vec4::new(0.22, 0.18, 0.14, 0.9);
-                outline(overlay, opening.origin + inward * 0.006, opening.u, opening.v, 2.0 * scale, color, false);
+                outline(overlay, opening.origin + inward * 0.006, opening.u, opening.v, 1.5 * scale, INK, false);
             }
         }
-        let orange = Vec4::new(1.0, 0.65, 0.05, 1.0);
         match self.room_sel {
             Some(RoomSel::Section(id)) => {
                 if let Some(s) = self.scene.section(id) {
                     let (x, z) = (Vec3::X * s.w, Vec3::Z * s.d);
                     let corner = Vec3::new(s.x, 0.006, s.z);
-                    outline(overlay, corner, x, z, 3.0 * scale, orange, true);
+                    outline(overlay, corner, x, z, 2.0 * scale, BLUE, true);
                     let middle = corner + (x + z) / 2.0;
-                    overlay.line(middle, middle + Vec3::Y * s.h, 1.0 * scale, orange.truncate().extend(0.6), true);
-                    outline(overlay, corner + Vec3::Y * (s.h - 0.012), x, z, 1.5 * scale, orange, false);
+                    overlay.line(middle, middle + Vec3::Y * s.h, 1.0 * scale, BLUE.truncate().extend(0.6), true);
+                    outline(overlay, corner + Vec3::Y * (s.h - 0.012), x, z, 1.0 * scale, BLUE, false);
                 }
             }
             Some(RoomSel::Window(id)) => {
                 if let Some(q) = self.scene.window(id).and_then(|w| window_quad(&self.scene, w)) {
-                    outline(overlay, q.origin, q.u, q.v, 3.0 * scale, orange, true);
+                    outline(overlay, q.origin, q.u, q.v, 2.0 * scale, BLUE, true);
                 }
             }
             None => {}
@@ -906,8 +917,7 @@ impl App {
             for a in 0..8usize {
                 for bit in [1, 2, 4] {
                     if a & bit == 0 {
-                        let color = Vec4::new(1.0, 0.65, 0.05, 1.0);
-                        overlay.line(corners[a], corners[a | bit], 2.5 * scale, color, false);
+                        overlay.line(corners[a], corners[a | bit], 1.5 * scale, BLUE, false);
                     }
                 }
             }
@@ -917,35 +927,40 @@ impl App {
         }
 
         let (center, radius) = self.dome();
-        let ring = Vec4::new(0.25, 0.31, 0.38, 1.0);
-        let red = Vec4::new(0.80, 0.16, 0.12, 1.0);
+        // Ink on the pale ground of the day, paper on the dark one of the night.
+        let ink = PAPER.lerp(INK, self.night_to_day());
+        let ring = ink.truncate().extend(0.75);
         let bearing = self.scene.location.bearing_deg;
         let at = |azimuth: u32, r: f32| center + sun_dir_room(bearing, azimuth as f64, 0.0) * radius * r;
-        for azimuth in (0..360).step_by(5) {
-            overlay.line(at(azimuth, 1.0), at(azimuth + 5, 1.0), 2.0 * scale, ring, false);
-            if azimuth % 90 == 0 {
-                overlay.line(at(azimuth, 0.95), at(azimuth, 1.05), 3.0 * scale, ring, false);
-            } else if azimuth % 30 == 0 {
-                overlay.line(at(azimuth, 0.98), at(azimuth, 1.02), 2.0 * scale, ring, false);
-            }
+        for azimuth in (0..360).step_by(3) {
+            overlay.line(at(azimuth, 1.0), at(azimuth + 3, 1.0), 1.0 * scale, ring, false);
         }
+        // A scale of degrees, read from the outside like that of a protractor.
+        for azimuth in (0..360).step_by(10) {
+            let (length, width) = match azimuth {
+                a if a % 90 == 0 => (1.07, 2.0),
+                a if a % 30 == 0 => (1.04, 1.0),
+                _ => (1.02, 1.0),
+            };
+            overlay.line(at(azimuth, 1.0), at(azimuth, length), width * scale, ring, false);
+        }
+        // Never hidden, like its label.
         let (north, _) = self.north();
         let side = north.cross(Vec3::Y);
         let foot = center + north * radius * 1.01;
         let wing = side * radius * 0.045;
-        overlay.triangle([foot + wing, foot - wing, center + north * radius * 1.12], red);
+        overlay.triangle([foot + wing, foot - wing, center + north * radius * 1.12], ink, true);
 
-        let gold = Vec4::new(0.93, 0.58, 0.08, 1.0);
         for run in &self.sun.arc {
             for pair in run.windows(2) {
-                overlay.line(center + pair[0] * radius, center + pair[1] * radius, 2.5 * scale, gold, false);
+                overlay.line(center + pair[0] * radius, center + pair[1] * radius, 2.0 * scale, AMBER, false);
             }
         }
         if let Some(p) = self.sun_marker() {
-            let glow = Vec4::new(1.0, 0.80, 0.25, 0.55);
-            overlay.disc(p, 26.0 * scale, glow, glow.truncate().extend(0.0));
-            overlay.disc(p, 12.0 * scale, Vec4::new(0.95, 0.55, 0.05, 1.0), Vec4::new(0.95, 0.55, 0.05, 1.0));
-            overlay.disc(p, 10.0 * scale, Vec4::new(1.0, 0.97, 0.75, 1.0), Vec4::new(1.0, 0.85, 0.30, 1.0));
+            let glow = Vec4::new(1.0, 0.78, 0.22, 0.45);
+            overlay.disc(p, 24.0 * scale, glow, glow.truncate().extend(0.0));
+            overlay.disc(p, 10.0 * scale, INK, INK);
+            overlay.disc(p, 9.0 * scale, SUN, SUN);
         }
     }
 

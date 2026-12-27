@@ -25,3 +25,10 @@ rescaled to metric sizes, a subset of models included.
 - Source: https://kaylousberg.itch.io/furniture-bits
 - Licence: CC0 1.0 Universal
 - Author's note: "Support me by crediting Kay Lousberg, www.kaylousberg.com (this is not mandatory)"
+
+## Typeface: Barlow Semi Condensed
+
+- Author: The Barlow Project Authors (Jeremy Tribby)
+- Source: https://github.com/jpt/barlow, files from https://github.com/google/fonts/tree/main/ofl/barlowsemicondensed
+- Licence: SIL Open Font License 1.1, in [docs/fonts/LICENSE.txt](docs/fonts/LICENSE.txt)
+- Used unchanged: Regular, Medium and SemiBold

@@ -156,6 +156,16 @@ pub struct DrawItem {
     pub cull: bool,
 }
 
+/// The colours behind the room, sRGB.
+pub struct Backdrop {
+    pub sky: Vec3,
+    pub horizon: Vec3,
+    pub ground: Vec3,
+    pub ink: Vec3,
+    /// x and z of the middle of the room; y is the radius of the compass ring.
+    pub center: Vec3,
+}
+
 pub struct Frame<'a> {
     pub method: Method,
     pub view_proj: Mat4,
@@ -164,7 +174,7 @@ pub struct Frame<'a> {
     /// Black when the sun is down.
     pub sun_color: Vec3,
     pub ambient: f32,
-    pub background: Vec3,
+    pub backdrop: Backdrop,
     pub items: &'a [DrawItem],
     /// Room-space box that holds everything casting or receiving shadows.
     pub bounds: (Vec3, Vec3),
@@ -180,6 +190,9 @@ pub struct Gfx {
     parallel: bool,
     lit: [Program; 2],
     depth: Program,
+    backdrop: Program,
+    /// Without buffers: the backdrop's shader makes its own corners.
+    empty: glow::VertexArray,
     overlay: Program,
     overlay_mesh: (glow::VertexArray, glow::Buffer),
     meshes: Vec<GpuMesh>,
@@ -229,7 +242,9 @@ impl Gfx {
         let mut overlay =
             Program::start(&gl, include_str!("shaders/overlay.vert"), include_str!("shaders/overlay.frag"))?;
         let lit = [Program::start(&gl, vertex, &traced)?, Program::start(&gl, vertex, &mapped)?];
-        for p in [&mut depth, &mut overlay] {
+        let mut backdrop =
+            Program::start(&gl, include_str!("shaders/backdrop.vert"), include_str!("shaders/backdrop.frag"))?;
+        for p in [&mut depth, &mut overlay, &mut backdrop] {
             p.finish(&gl);
             if let Build::Failed(log) = &p.build {
                 return Err(format!("a basic shader failed to compile: {log}"));
@@ -287,6 +302,8 @@ impl Gfx {
                 parallel,
                 lit,
                 depth,
+                backdrop,
+                empty: gl.create_vertex_array()?,
                 overlay,
                 overlay_mesh,
                 meshes: Vec::new(),
@@ -547,11 +564,26 @@ impl Gfx {
         let p = &self.lit[frame.method as usize];
         unsafe {
             gl.viewport(0, 0, self.canvas.width() as i32, self.canvas.height() as i32);
-            let b = frame.background;
-            gl.clear_color(b.x, b.y, b.z, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-            gl.enable(glow::DEPTH_TEST);
+            gl.clear(glow::DEPTH_BUFFER_BIT);
             gl.disable(glow::BLEND);
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::DEPTH_TEST);
+            let b = &frame.backdrop;
+            gl.use_program(Some(self.backdrop.raw));
+            self.backdrop.mat4(gl, "uUnproject", &frame.view_proj.inverse());
+            for (name, v) in [
+                ("uEye", frame.eye),
+                ("uSky", b.sky),
+                ("uHorizon", b.horizon),
+                ("uGround", b.ground),
+                ("uInk", b.ink),
+                ("uCenter", b.center),
+            ] {
+                self.backdrop.vec3(gl, name, v);
+            }
+            gl.bind_vertex_array(Some(self.empty));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.enable(glow::DEPTH_TEST);
 
             gl.use_program(Some(p.raw));
             let heat = self.heat.as_ref().filter(|_| frame.show_heat);

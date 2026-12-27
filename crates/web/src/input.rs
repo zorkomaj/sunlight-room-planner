@@ -3,6 +3,7 @@
 use crate::app::{App, Change, RoomSel};
 use crate::editor::turn;
 use crate::gesture::{self, Drag};
+use crate::toast::{self, Tone};
 use crate::{handles, now, ui, window, with_app};
 use glam::{Vec2, Vec3};
 use sunroom_scene::{opening_window, ray_quad};
@@ -156,9 +157,8 @@ pub fn init() {
         with_app(|app| {
             app.lost = true;
             app.save_now();
-            app.notice = "The graphics driver restarted. Reload the page to go on.".into();
-            ui::refresh(app);
         });
+        toast::show("The graphics driver restarted. Reload the page to go on.", Tone::Error);
     });
     ui::listen(&canvas, "webglcontextrestored", |_: Event| {
         let _ = window().location().reload();
