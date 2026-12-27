@@ -83,7 +83,7 @@ pub fn init() {
     ui::on_click("reset-room", || {
         let question = "Replace this room with the default one?";
         if window().confirm_with_message(question).unwrap_or(false) {
-            with_app(|app: &mut App| app.edit(|app| app.set_scene(Scene::default_room())));
+            with_app(App::reset);
         }
     });
 }

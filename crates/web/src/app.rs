@@ -4,7 +4,8 @@
 use crate::gfx::{Build, DrawItem, Frame, Gfx, Method};
 use crate::heat::HeatRunner;
 use crate::history::History;
-use crate::input::Drag;
+use crate::gesture::Drag;
+use crate::{handles, labels};
 use crate::overlay::Overlay;
 use crate::store::{self, Hooks};
 use crate::sun::Sun;
@@ -12,8 +13,8 @@ use crate::{now, ui};
 use glam::{Affine3A, Mat4, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 use sunroom_scene::{
-    Mesh, Object, ObjectKind, OrbitCamera, Scene, ShadowMode, Shell, build_shell, object_matrix, sun_dir_room,
-    unit_box,
+    Mesh, Object, ObjectKind, OrbitCamera, Scene, ShadowMode, Shell, Window, build_shell, object_matrix, sun_dir_room,
+    unit_box, window_quad,
 };
 use sunroom_trace::{Blas, GpuScene, Instance, Tlas, pack};
 
@@ -43,6 +44,21 @@ pub enum Change {
 pub enum Play {
     Day,
     Year,
+}
+
+/// A part of the room that is selected, as opposed to an object.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RoomSel {
+    Section(u32),
+    Window(u32),
+}
+
+/// A panel entry to open and scroll to, once the app is no longer borrowed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reveal {
+    Object,
+    Section(u32),
+    Window(u32),
 }
 
 /// Registry key of the mesh an object is drawn with.
@@ -80,8 +96,19 @@ pub struct App {
     pub scene: Scene,
     pub history: History,
     pub camera: OrbitCamera,
+    /// The selected object. Never set together with `room_sel`.
     pub selected: Option<u32>,
+    pub room_sel: Option<RoomSel>,
+    pub reveal: Option<Reveal>,
     pub drag: Drag,
+    /// The windows as they were when the held section handle was grabbed.
+    pub windows_before: Vec<Window>,
+    /// Target and distance the camera is moving to.
+    pub camera_goal: Option<(Vec3, f32)>,
+    /// The sections or windows changed; see whether the camera should follow.
+    framing_due: bool,
+    /// Section count and bounds when last looked at.
+    framed: (usize, Vec3, Vec3),
     pub play: Option<Play>,
     pub play_speed: f64,
     /// Derived from the scene; up to date after each frame.
@@ -139,7 +166,14 @@ impl App {
             sun: Sun::new(&scene),
             camera: OrbitCamera::new(),
             selected: hooks.select.and_then(|i| scene.objects.get(i)).map(|o| o.id),
+            room_sel: (hooks.sel_window.and_then(|i| scene.windows.get(i)).map(|w| RoomSel::Window(w.id)))
+                .or_else(|| hooks.sel_section.and_then(|i| scene.sections.get(i)).map(|s| RoomSel::Section(s.id))),
+            reveal: None,
             drag: Drag::None,
+            windows_before: Vec::new(),
+            camera_goal: None,
+            framing_due: false,
+            framed: (scene.sections.len(), shell.bounds_min, shell.bounds_max),
             play: None,
             play_speed: 1.0,
             shell,
@@ -167,6 +201,11 @@ impl App {
             first_draw_ms: None,
             status: String::new(),
             scene,
+        };
+        app.reveal = match app.room_sel {
+            Some(RoomSel::Section(id)) => Some(Reveal::Section(id)),
+            Some(RoomSel::Window(id)) => Some(Reveal::Window(id)),
+            None => app.selected.map(|_| Reveal::Object),
         };
         app.resize();
         app.camera.yaw = hooks.yaw_deg.map_or(app.camera.yaw, f32::to_radians);
@@ -199,9 +238,51 @@ impl App {
         if matches!(kind, Change::Objects | Change::Shell | Change::Location) {
             self.heat.invalidate(now);
         }
+        if kind == Change::Shell {
+            self.framing_due = true;
+        }
         if self.selected.is_some_and(|id| self.scene.object(id).is_none()) {
             self.selected = None;
         }
+        let gone = match self.room_sel {
+            Some(RoomSel::Section(id)) => self.scene.section(id).is_none(),
+            Some(RoomSel::Window(id)) => self.scene.window(id).is_none(),
+            None => false,
+        };
+        if gone {
+            self.room_sel = None;
+        }
+    }
+
+    /// Selects an object, a part of the room or nothing.
+    pub fn select(&mut self, object: Option<u32>, room: Option<RoomSel>) {
+        if (self.selected, self.room_sel) != (object, room) {
+            (self.selected, self.room_sel) = (object, room);
+            self.changed(Change::Selection);
+        }
+    }
+
+    /// Like [`App::select`] for a click in the 3D view: the panel follows.
+    pub fn select_seen(&mut self, object: Option<u32>, room: Option<RoomSel>) {
+        if (self.selected, self.room_sel) == (object, room) {
+            return;
+        }
+        self.reveal = match room {
+            Some(RoomSel::Section(id)) => Some(Reveal::Section(id)),
+            Some(RoomSel::Window(id)) => Some(Reveal::Window(id)),
+            None => object.map(|_| Reveal::Object),
+        };
+        self.select(object, room);
+    }
+
+    /// Puts the default room in place; one undo brings back everything.
+    pub fn reset(&mut self) {
+        let fresh = Scene::default_room();
+        if self.scene != fresh {
+            self.history.push_whole(&self.scene);
+        }
+        self.drag = Drag::None;
+        self.set_scene(fresh);
     }
 
     /// Runs one change of the room so that it can be undone.
@@ -243,14 +324,14 @@ impl App {
         if id == 0 {
             self.notice = "The room is full: no more objects can be added.".into();
         } else {
-            self.selected = Some(id);
+            (self.selected, self.room_sel) = (Some(id), None);
         }
     }
 
     /// Replaces the whole scene.
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene;
-        self.selected = None;
+        (self.selected, self.room_sel) = (None, None);
         self.play = None;
         for kind in [Change::Shell, Change::Objects, Change::Location, Change::Settings] {
             self.changed(kind);
@@ -362,7 +443,57 @@ impl App {
         if self.scene.settings.show_sun {
             self.camera.zoom(1.2);
         }
+        self.camera_goal = None;
+        self.framing_due = false;
+        self.framed = (self.scene.sections.len(), lo, hi);
         self.changed(Change::Camera);
+    }
+
+    /// After the room changed shape: moves the view to the room when a section was added, or when
+    /// the room grew out of sight.
+    fn follow_room(&mut self) {
+        let (lo, hi) = (self.shell.bounds_min, self.shell.bounds_max);
+        let (count, old_lo, old_hi) = std::mem::replace(&mut self.framed, (self.scene.sections.len(), lo, hi));
+        let grown = lo.cmplt(old_lo - 0.01).any() || hi.cmpgt(old_hi + 0.01).any();
+        let outside = (0..8).any(|k| {
+            let pick = |bit: i32, axis: usize| if k & bit == 0 { lo[axis] } else { hi[axis] };
+            let corner = Vec3::new(pick(1, 0), pick(2, 1), pick(4, 2));
+            self.to_screen(corner).is_none_or(|p| p.cmplt(Vec2::ZERO).any() || p.cmpgt(self.view_size).any())
+        });
+        if self.scene.sections.len() > count || (grown && outside) {
+            let mut goal = self.camera;
+            goal.frame(lo, hi);
+            if self.scene.settings.show_sun {
+                goal.zoom(1.2);
+            }
+            self.camera_goal = Some((goal.target, goal.distance.max(self.camera.distance)));
+        }
+    }
+
+    fn ease_camera(&mut self, dt_ms: f64) {
+        let Some((target, distance)) = self.camera_goal else { return };
+        let k = 1.0 - (-dt_ms as f32 / 110.0).exp();
+        self.camera.target = self.camera.target.lerp(target, k);
+        self.camera.distance += (distance - self.camera.distance) * k;
+        if self.camera.target.distance(target) < 0.005 && (self.camera.distance - distance).abs() < 0.005 {
+            (self.camera.target, self.camera.distance) = (target, distance);
+            self.camera_goal = None;
+        }
+        self.changed(Change::Camera);
+    }
+
+    /// Metres that one CSS pixel covers at the depth of `p`.
+    pub fn metres_per_pixel(&self, p: Vec3) -> f32 {
+        let eye = self.camera.eye();
+        let depth = (p - eye).dot((self.camera.target - eye).normalize()).max(0.05);
+        2.0 * depth * (self.camera.fov_y / 2.0).tan() / self.view_size.y.max(1.0)
+    }
+
+    /// The point drawn at canvas position `at`, as far from the camera as `like`.
+    pub fn at_screen(&self, at: Vec2, like: Vec3) -> Vec3 {
+        let (origin, dir) = self.ray(at);
+        let forward = (self.camera.target - origin).normalize();
+        origin + dir * ((like - origin).dot(forward) / dir.dot(forward))
     }
 
     /// Centre and radius of the dome the sun marker moves on. It stands on the floor, so that
@@ -392,17 +523,14 @@ impl App {
         self.camera.ray(ndc.x, -ndc.y)
     }
 
-    /// Object seen at a canvas position. Walls hidden by culling are looked through.
-    pub fn pick(&self, at: Vec2) -> Option<u32> {
-        let (origin, dir) = self.ray(at);
+    /// What the ray sees of the objects and of the room. Walls hidden by culling are looked
+    /// through. Returns the object id (0 = the room), the distance, the point and the normal.
+    pub fn first_hit(&self, origin: Vec3, dir: Vec3) -> Option<(u32, f32, Vec3, Vec3)> {
         let mut from = 1e-4;
         for _ in 0..64 {
             let hit = self.tlas.nearest_hit(&self.meshes.blases, origin, dir, from, 1e6, None)?;
-            if hit.id != 0 {
-                return Some(hit.id);
-            }
-            if hit.normal.dot(dir) < 0.0 {
-                return None;
+            if hit.id != 0 || hit.normal.dot(dir) < 0.0 {
+                return Some((hit.id, hit.t, origin + dir * hit.t, hit.normal));
             }
             from = hit.t + 1e-4;
         }
@@ -471,6 +599,11 @@ impl App {
         self.resize();
         self.advance_play(dt);
         self.update();
+        if self.framing_due && matches!(self.drag, Drag::None) {
+            self.framing_due = false;
+            self.follow_room();
+        }
+        self.ease_camera(dt);
 
         if self.scene.settings.show_heatmap {
             let budget = if matches!(self.drag, Drag::None) { 6.0 } else { 2.0 };
@@ -491,6 +624,7 @@ impl App {
         if drew {
             self.redraw = false;
             ui::place_north_label(self.north_label());
+            ui::place_labels(&labels::collect(self));
             self.measure(dt, now() - begin, time);
         }
         self.drew_last = drew;
@@ -541,7 +675,9 @@ impl App {
         let canvas = self.gfx.canvas_size();
         let view_proj = self.camera.view_proj();
         let mut overlay = Overlay::new(view_proj, canvas);
-        self.add_overlay(&mut overlay, canvas.x / self.view_size.x.max(1.0));
+        let scale = canvas.x / self.view_size.x.max(1.0);
+        self.add_overlay(&mut overlay, scale);
+        handles::draw(self, &mut overlay, scale);
 
         let mut items = vec![DrawItem {
             mesh: SHELL,
@@ -613,6 +749,34 @@ impl App {
     }
 
     fn add_overlay(&self, overlay: &mut Overlay, scale: f32) {
+        // A frame around every window that can be seen.
+        let eye = self.camera.eye();
+        for opening in &self.shell.openings {
+            let inward = opening.u.cross(opening.v).normalize_or_zero();
+            if inward.dot(eye - opening.origin) > 0.0 {
+                let color = Vec4::new(0.22, 0.18, 0.14, 0.9);
+                outline(overlay, opening.origin + inward * 0.006, opening.u, opening.v, 2.0 * scale, color, false);
+            }
+        }
+        let orange = Vec4::new(1.0, 0.65, 0.05, 1.0);
+        match self.room_sel {
+            Some(RoomSel::Section(id)) => {
+                if let Some(s) = self.scene.section(id) {
+                    let (x, z) = (Vec3::X * s.w, Vec3::Z * s.d);
+                    let corner = Vec3::new(s.x, 0.006, s.z);
+                    outline(overlay, corner, x, z, 3.0 * scale, orange, true);
+                    let middle = corner + (x + z) / 2.0;
+                    overlay.line(middle, middle + Vec3::Y * s.h, 1.0 * scale, orange.truncate().extend(0.6), true);
+                    outline(overlay, corner + Vec3::Y * (s.h - 0.012), x, z, 1.5 * scale, orange, false);
+                }
+            }
+            Some(RoomSel::Window(id)) => {
+                if let Some(q) = self.scene.window(id).and_then(|w| window_quad(&self.scene, w)) {
+                    outline(overlay, q.origin, q.u, q.v, 3.0 * scale, orange, true);
+                }
+            }
+            None => {}
+        }
         if let Some(object) = self.selected.and_then(|id| self.scene.object(id)) {
             let corners = self.corners(object);
             for a in 0..8usize {
@@ -686,5 +850,13 @@ impl App {
             ui::set_page_status(&status);
             self.status = status;
         }
+    }
+}
+
+/// The four edges of a rectangle.
+fn outline(overlay: &mut Overlay, origin: Vec3, u: Vec3, v: Vec3, width: f32, color: Vec4, on_top: bool) {
+    let corners = [origin, origin + u, origin + u + v, origin + v];
+    for i in 0..4 {
+        overlay.line(corners[i], corners[(i + 1) % 4], width, color, on_top);
     }
 }

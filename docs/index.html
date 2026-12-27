@@ -12,6 +12,7 @@
   <main id="stage">
     <canvas id="view" tabindex="0" aria-label="3D view of the room"></canvas>
     <div id="north-label" hidden>N</div>
+    <div id="labels"></div>
     <div id="heat-legend" hidden>
       <div class="legend-head"><span>Direct sun per year</span><span id="heat-progress"></span></div>
       <div id="heat-bar"></div>
@@ -71,6 +72,7 @@
         </label>
         <label class="check"><input type="checkbox" id="show-heat">Yearly sun heat map</label>
         <label class="check"><input type="checkbox" id="show-sun">Sun, path and compass</label>
+        <p class="hint">Click a floor, window or object to select it, then drag its handles. Shift keeps proportions, Ctrl snaps. Keys: arrows, R, PageUp/PageDown, Ctrl+D, Delete, Esc.</p>
       </details>
 
       <details class="group" id="room-group" open>

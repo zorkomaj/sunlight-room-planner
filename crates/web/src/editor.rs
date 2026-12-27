@@ -4,7 +4,7 @@
 //! existing controls. A row carries `data-id`, a control `data-field` and a button `data-act`.
 //! The HTML holds no text from the room: names are written into the controls afterwards.
 
-use crate::app::{App, Change};
+use crate::app::{App, Change, RoomSel};
 use crate::{ui, with_app};
 use sunroom_scene::{Object, ObjectKind, Scene, Side};
 use web_sys::{Element, Event};
@@ -294,7 +294,7 @@ fn set_color(o: &mut Object, text: &str) -> Option<()> {
 }
 
 /// A quarter turn, kept in (-180, 180].
-fn turn(o: &mut Object, degrees: f32) {
+pub fn turn(o: &mut Object, degrees: f32) {
     let angle = (o.rot_y_deg + degrees).rem_euclid(360.0);
     o.rot_y_deg = if angle > 180.0 { angle - 360.0 } else { angle };
 }
@@ -302,8 +302,7 @@ fn turn(o: &mut Object, degrees: f32) {
 /// A button of a row. Returns the id of a section it added.
 fn act(app: &mut App, id: u32, name: &str) -> Option<u32> {
     if name == "select" {
-        app.selected = Some(id);
-        app.changed(Change::Selection);
+        app.select(Some(id), None);
         return None;
     }
     let mut added = None;
@@ -481,6 +480,18 @@ pub fn refresh(app: &App) {
         let id = row.get_attribute("data-id").and_then(|v| v.parse().ok());
         let current = id.is_some() && id == app.selected;
         let _ = row.set_attribute("aria-current", if current { "true" } else { "false" });
+    }
+    let (section, window) = match app.room_sel {
+        Some(RoomSel::Section(id)) => (Some(id), None),
+        Some(RoomSel::Window(id)) => (None, Some(id)),
+        None => (None, None),
+    };
+    for (panel, selected) in [("sections-panel", section), ("windows-panel", window)] {
+        for card in ui::all(&format!("#{panel} .card")) {
+            let id = card.get_attribute("data-id").and_then(|v| v.parse::<u32>().ok());
+            let current = id.is_some() && id == selected;
+            let _ = card.set_attribute("aria-current", if current { "true" } else { "false" });
+        }
     }
     ui::show("selection-group", app.selected.is_some());
     ui::show("no-objects", app.scene.objects.is_empty());

@@ -1,5 +1,5 @@
 //! Undo and redo as snapshots of the scene. Only the room's content counts: the date, the time
-//! and the view settings are never undone.
+//! and the view settings are never undone, except when the whole room was replaced by a reset.
 
 use sunroom_scene::Scene;
 
@@ -9,8 +9,9 @@ const MERGE_MS: f64 = 1000.0;
 
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Scene>,
-    redo: Vec<Scene>,
+    /// Snapshots; `true` marks one that is restored whole, date, time and view settings included.
+    undo: Vec<(Scene, bool)>,
+    redo: Vec<(Scene, bool)>,
     /// The scene as it was when the current gesture began, not yet known to have changed anything.
     pending: Option<(Option<String>, Scene)>,
     /// Field and time of the newest entry.
@@ -56,12 +57,22 @@ impl History {
             return;
         }
         let Some((field, before)) = self.pending.take() else { return };
+        self.push(before, false);
+        self.last = field.map(|f| (f, now));
+    }
+
+    fn push(&mut self, before: Scene, whole: bool) {
         if self.undo.len() >= LIMIT {
             self.undo.remove(0);
         }
-        self.undo.push(before);
+        self.undo.push((before, whole));
         self.redo.clear();
-        self.last = field.map(|f| (f, now));
+    }
+
+    /// An entry that brings back everything, for replacing the whole room.
+    pub fn push_whole(&mut self, before: &Scene) {
+        (self.pending, self.last) = (None, None);
+        self.push(before.clone(), true);
     }
 
     pub fn end(&mut self) {
@@ -78,16 +89,16 @@ impl History {
 
     /// The scene to show instead of `current`.
     pub fn undo(&mut self, current: &Scene) -> Option<Scene> {
-        let snapshot = self.undo.pop()?;
-        self.redo.push(current.clone());
+        let (snapshot, whole) = self.undo.pop()?;
+        self.redo.push((current.clone(), whole));
         (self.pending, self.last) = (None, None);
-        Some(restored(snapshot, current))
+        Some(if whole { snapshot } else { restored(snapshot, current) })
     }
 
     pub fn redo(&mut self, current: &Scene) -> Option<Scene> {
-        let snapshot = self.redo.pop()?;
-        self.undo.push(current.clone());
+        let (snapshot, whole) = self.redo.pop()?;
+        self.undo.push((current.clone(), whole));
         (self.pending, self.last) = (None, None);
-        Some(restored(snapshot, current))
+        Some(if whole { snapshot } else { restored(snapshot, current) })
     }
 }

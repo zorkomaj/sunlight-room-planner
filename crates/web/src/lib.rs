@@ -5,10 +5,13 @@ mod catalogue;
 mod demo;
 mod editor;
 mod file;
+mod gesture;
 mod gfx;
+mod handles;
 mod heat;
 mod history;
 mod input;
+mod labels;
 mod overlay;
 mod store;
 mod sun;
@@ -70,7 +73,14 @@ fn schedule_frames() {
         return;
     }
     let tick = Closure::new(|time: f64| {
-        with_app(|app| app.frame(time));
+        let reveal = with_app(|app| {
+            app.frame(time);
+            app.reveal.take()
+        });
+        // Outside the borrow: scrolling and opening dispatch events.
+        if let Some(Some(what)) = reveal {
+            ui::reveal(what);
+        }
         request();
     });
     TICK.with(|cell| *cell.borrow_mut() = Some(tick));

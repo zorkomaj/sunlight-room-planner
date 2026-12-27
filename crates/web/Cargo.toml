@@ -33,6 +33,7 @@ features = [
     "FileList",
     "HtmlAnchorElement",
     "HtmlCanvasElement",
+    "HtmlCollection",
     "HtmlElement",
     "HtmlInputElement",
     "HtmlSelectElement",

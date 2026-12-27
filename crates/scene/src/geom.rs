@@ -1,7 +1,7 @@
 //! Room shell and object mesh generation, plus sun direction conversion.
 //! Triangles are counter-clockwise seen from the front; shell faces the interior.
 
-use crate::scene::{Object, Scene, Side};
+use crate::scene::{Object, Scene, Section, Side, Window};
 use glam::{Affine3A, Quat, Vec3};
 
 pub const TAG_FLOOR: u8 = 0;
@@ -102,6 +102,52 @@ fn window_spans(scene: &Scene) -> Vec<(f32, Side, [f32; 2], [f32; 2])> {
             Some((line, w.side, [a0, a0 + w.width], [w.sill, w.sill + w.height]))
         })
         .collect()
+}
+
+/// The wall of `section` on `side`: (fixed z or x of the wall, where offsets start, length).
+pub fn wall_of(section: &Section, side: Side) -> (f32, f32, f32) {
+    match side {
+        Side::North => (section.z, section.x, section.w),
+        Side::South => (section.z + section.d, section.x, section.w),
+        Side::West => (section.x, section.z, section.d),
+        Side::East => (section.x + section.w, section.z, section.d),
+    }
+}
+
+/// The rectangle a window asks for, facing into the room.
+pub fn window_quad(scene: &Scene, window: &Window) -> Option<Quad> {
+    let (line, start, _) = wall_of(scene.section(window.section)?, window.side);
+    let a0 = start + window.offset;
+    let wall = Wall { side: window.side, line, a: [a0, a0 + window.width], y: [window.sill, window.sill + window.height] };
+    Some(wall.quad(wall.a[0], wall.a[1], wall.y[0], wall.y[1]))
+}
+
+/// The window that a hole of the shell was cut for.
+pub fn opening_window(scene: &Scene, opening: &Quad) -> Option<u32> {
+    let center = opening.origin + (opening.u + opening.v) / 2.0;
+    let facing = opening.u.cross(opening.v);
+    let holds = |w: &&Window| {
+        window_quad(scene, w).is_some_and(|q| {
+            let n = q.u.cross(q.v).normalize_or_zero();
+            let d = center - q.origin;
+            let inside = |edge: Vec3| (-MERGE..=1.0 + MERGE).contains(&(d.dot(edge) / edge.length_squared()));
+            n.dot(facing) > 0.0 && d.dot(n).abs() < 2.0 * MERGE && inside(q.u) && inside(q.v)
+        })
+    };
+    scene.windows.iter().find(holds).map(|w| w.id)
+}
+
+/// Distance along the ray to the rectangle `q`, from either side.
+pub fn ray_quad(origin: Vec3, dir: Vec3, q: &Quad) -> Option<f32> {
+    let n = q.u.cross(q.v);
+    let denom = n.dot(dir);
+    if denom.abs() < 1e-9 {
+        return None;
+    }
+    let t = n.dot(q.origin - origin) / denom;
+    let d = origin + dir * t - q.origin;
+    let inside = |edge: Vec3| (0.0..=1.0).contains(&(d.dot(edge) / edge.length_squared()));
+    (t > 0.0 && inside(q.u) && inside(q.v)).then_some(t)
 }
 
 /// Triangulate a wall piece around the window holes that overlap it.

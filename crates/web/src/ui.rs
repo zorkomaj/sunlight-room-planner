@@ -1,7 +1,7 @@
 //! The panel. Each control is one [`bind`] line: how to read the app, how to write it, and what
 //! the edit changes. [`refresh`] pushes the state back into the controls.
 
-use crate::app::{App, Change, Play};
+use crate::app::{App, Change, Play, Reveal};
 use crate::gfx::Method;
 use crate::{catalogue, editor, file, heat, sun, window, with_app};
 use std::cell::RefCell;
@@ -357,5 +357,47 @@ pub fn place_north_label(at: Option<glam::Vec2>) {
     if let (Some(at), Some(label)) = (at, html_element("north-label")) {
         let place = format!("translate({:.1}px, {:.1}px) translate(-50%, -50%)", at.x, at.y);
         let _ = label.style().set_property("transform", &place);
+    }
+}
+
+/// Shows the dimension labels, reusing the elements of earlier frames.
+pub fn place_labels(labels: &[(glam::Vec2, String)]) {
+    let Some(parent) = element("labels") else { return };
+    let children = parent.children();
+    while (children.length() as usize) < labels.len() {
+        let Ok(label) = document().create_element("div") else { return };
+        label.set_class_name("dim");
+        if parent.append_child(&label).is_err() {
+            return;
+        }
+    }
+    for i in 0..children.length() {
+        let Some(label) = children.item(i).and_then(|c| c.dyn_into::<HtmlElement>().ok()) else { continue };
+        let Some((at, text)) = labels.get(i as usize) else {
+            let _ = label.set_attribute("hidden", "");
+            continue;
+        };
+        let _ = label.remove_attribute("hidden");
+        if label.text_content().as_deref() != Some(text) {
+            label.set_text_content(Some(text));
+        }
+        let place = format!("translate({:.1}px, {:.1}px) translate(-50%, -50%)", at.x, at.y);
+        let _ = label.style().set_property("transform", &place);
+    }
+}
+
+/// Opens the panel group of a selection and scrolls to it. Dispatches events, so it must run while
+/// the app is not borrowed.
+pub fn reveal(what: Reveal) {
+    let (group, target) = match what {
+        Reveal::Object => ("selection-group", "#selection-group".to_string()),
+        Reveal::Section(id) => ("room-group", format!("#sections-panel [data-id=\"{id}\"]")),
+        Reveal::Window(id) => ("windows-group", format!("#windows-panel [data-id=\"{id}\"]")),
+    };
+    if let Some(group) = element(group) {
+        let _ = group.set_attribute("open", "");
+    }
+    if let Ok(Some(e)) = document().query_selector(&target) {
+        e.scroll_into_view_with_bool(false);
     }
 }
