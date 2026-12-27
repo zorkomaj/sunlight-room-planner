@@ -209,7 +209,7 @@ pub fn show(id: &str, visible: bool) {
     }
 }
 
-fn set_enabled(selector: &str, enabled: bool) {
+pub fn set_enabled(selector: &str, enabled: bool) {
     if let Ok(Some(e)) = document().query_selector(selector) {
         let _ = if enabled { e.remove_attribute("disabled") } else { e.set_attribute("disabled", "") };
     }
@@ -348,9 +348,7 @@ pub fn refresh(app: &App) {
     }
 
     show("heat-legend", settings.show_heatmap);
-    let (progress, max) = app.heat.status();
-    set_text("heat-progress", &progress);
-    set_text("heat-max", &max);
+    heat_legend(app);
 
     set_text("gpu", &app.gfx.gpu_name);
     set_text("fps", &app.fps_text);
@@ -359,6 +357,13 @@ pub fn refresh(app: &App) {
         let error = !app.notice.is_empty() && app.notice == app.error_notice;
         let _ = e.class_list().toggle_with_force("error", error);
     }
+}
+
+pub fn heat_legend(app: &App) {
+    let (progress, max) = app.heat.status();
+    set_text("heat-progress", &progress);
+    set_text("heat-max", &max);
+    set_text("heat-note", &app.heat.resolution());
 }
 
 /// Keeps the "N" over the compass's north mark.

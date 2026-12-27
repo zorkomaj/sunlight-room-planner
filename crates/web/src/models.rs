@@ -8,13 +8,13 @@ use crate::storage::{self, Record};
 use crate::{ui, window, with_app};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sunroom_import::{Extras, Imported, Options, import_with};
-use sunroom_scene::{Mesh, Object, ObjectKind};
+use sunroom_scene::{Mesh, Object, ObjectKind, Scene, build_shell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{DragEvent, Element, Event, File, FileList, HtmlInputElement, Node};
 
 /// Most triangles of all the different meshes in use together.
-const TRIANGLE_BUDGET: usize = 1_500_000;
+pub const TRIANGLE_BUDGET: usize = 1_500_000;
 const MAX_FILE_BYTES: f64 = 100.0 * 1024.0 * 1024.0;
 /// The colour of a new box, for objects whose model was deleted.
 const BOX_COLOR: [f32; 3] = [0.6, 0.65, 0.7];
@@ -36,6 +36,8 @@ pub struct Library {
     pub entries: Vec<ModelInfo>,
     /// Loaded models by key.
     pub meshes: HashMap<String, Mesh>,
+    /// A model is being read again with other options.
+    rereading: bool,
 }
 
 impl Library {
@@ -85,11 +87,9 @@ fn model_key(object: &Object) -> Option<&str> {
     }
 }
 
-/// Triangles of the shell, the box and every different mesh the objects use.
-fn triangles_in_use(app: &App) -> usize {
-    let keys: BTreeSet<String> = app.scene.objects.iter().map(|o| mesh_key(&o.kind)).collect();
-    let meshes: usize = keys
-        .iter()
+/// Triangles of these meshes (see [`mesh_key`]); models not loaded count nothing.
+fn mesh_triangles(app: &App, keys: &BTreeSet<String>) -> usize {
+    keys.iter()
         .map(|key| {
             if let Some(name) = key.strip_prefix("preset:") {
                 sunroom_catalog::preset_mesh(name).map_or(0, |m| m.indices.len() / 3)
@@ -98,8 +98,28 @@ fn triangles_in_use(app: &App) -> usize {
                 mesh.map_or(0, |m| m.indices.len() / 3)
             }
         })
-        .sum();
-    app.shell.mesh.indices.len() / 3 + 12 + meshes
+        .sum()
+}
+
+/// Triangles of the shell, the box and every different mesh the objects use.
+fn triangles_in_use(app: &App) -> usize {
+    let keys: BTreeSet<String> = app.scene.objects.iter().map(|o| mesh_key(&o.kind)).collect();
+    app.shell.mesh.indices.len() / 3 + 12 + mesh_triangles(app, &keys)
+}
+
+/// The same for a room about to be loaded, leaving out the models in `embedded`.
+pub fn triangles_besides(app: &App, scene: &Scene, embedded: &BTreeSet<String>) -> usize {
+    let objects = scene.objects.iter().filter(|o| model_key(o).is_none_or(|k| !embedded.contains(k)));
+    let keys: BTreeSet<String> = objects.map(|o| mesh_key(&o.kind)).collect();
+    build_shell(scene).mesh.indices.len() / 3 + 12 + mesh_triangles(app, &keys)
+}
+
+pub fn uses(scene: &Scene, key: &str) -> bool {
+    scene.objects.iter().any(|o| model_key(o) == Some(key))
+}
+
+pub fn not_stored(name: &str) -> String {
+    format!("Could not store {name} in this browser: it will be missing after a reload.")
 }
 
 /// Whether the model may be shown in the room without going over the limit.
@@ -108,7 +128,7 @@ fn within_budget(app: &App, key: &str, triangles: usize) -> bool {
     shown || triangles_in_use(app) + triangles <= TRIANGLE_BUDGET
 }
 
-fn too_many(name: &str) -> String {
+pub fn too_many(name: &str) -> String {
     format!("{name}: not added, the room would have more than {TRIANGLE_BUDGET} triangles of models.")
 }
 
@@ -289,11 +309,19 @@ async fn load(key: &str) -> Result<(), String> {
 
 /// Loads every model the room refers to; until then, and where that fails, it is drawn as a box.
 pub async fn load_referenced() {
+    let lines = load_stored(&BTreeSet::new()).await;
+    if !lines.is_empty() {
+        notify(&lines, true);
+    }
+}
+
+/// [`load_referenced`] without `skip`, returning what to tell the user.
+pub async fn load_stored(skip: &BTreeSet<String>) -> Vec<String> {
     let wanted: BTreeMap<String, String> = with_app(|app| {
         let objects = app.scene.objects.iter();
         objects
             .filter_map(|o| Some((model_key(o)?.to_string(), o.name.clone())))
-            .filter(|(key, _)| !app.library.meshes.contains_key(key))
+            .filter(|(key, _)| !app.library.meshes.contains_key(key) && !skip.contains(key))
             .collect()
     })
     .unwrap_or_default();
@@ -304,9 +332,7 @@ pub async fn load_referenced() {
             lines.push(format!("Model of \"{name}\" shown as a box: {why}."));
         }
     }
-    if !lines.is_empty() {
-        notify(&lines, true);
-    }
+    lines
 }
 
 /// Lists the stored models, then loads those in use.
@@ -383,40 +409,56 @@ fn delete(key: String) {
     spawn_local(async move { storage::delete(&key).await });
 }
 
-/// Builds a model again from its stored bytes with other options.
+/// Builds a model again from its stored bytes with other options. The stored options are not part
+/// of the undo snapshots, so this clears the history: an undo would put old sizes onto the new mesh.
 async fn reimport(key: String, up_z: bool, unit: Option<f32>) {
     progress("Reading the model again\u{2026}".into()).await;
-    let Some(mut record) = storage::get(&key).await else {
-        return notify(&["The model is not in this browser's storage.".into()], true);
+    let (lines, error) = match reread(&key, up_z, unit).await {
+        Ok(lines) => (lines, false),
+        Err(message) => (vec![message], true),
     };
+    with_app(|app| app.library.rereading = false);
+    notify(&lines, error);
+}
+
+/// Returns what to tell the user.
+async fn reread(key: &str, up_z: bool, unit: Option<f32>) -> Result<Vec<String>, String> {
+    let Some(mut record) = storage::get(key).await else {
+        return Err("The model is not in this browser's storage.".into());
+    };
+    let turned = record.up_z != up_z;
     (record.up_z, record.unit) = (up_z, unit);
-    let imported = match build(&record) {
-        Ok(imported) => imported,
-        Err(message) => return notify(&[format!("{}: {message}.", record.file)], true),
-    };
+    let imported = build(&record).map_err(|message| format!("{}: {message}.", record.file))?;
     record.triangles = imported.triangles;
-    storage::put(&record).await;
-    let mut lines = imported.warnings.clone();
+    let mut lines = Vec::new();
+    if !storage::put(&record).await {
+        lines.push(not_stored(&record.name));
+    }
+    lines.extend(imported.warnings.iter().cloned());
     if imported.size.iter().any(|&v| v > 10.0) {
         lines.push("Shrunk to fit the 10 m limit.".into());
     }
     with_app(|app| {
         // Deleted while it was being read.
-        if app.library.entry(&key).is_none() {
-            return;
-        }
+        let Some(old) = app.library.entry(key).map(|e| e.size) else { return };
         let size = fit(imported.size);
         app.library.put(&record, imported);
-        let loaded = app.library.meshes.get(&key).cloned();
+        let loaded = app.library.meshes.get(key).cloned();
         app.replace_loaded(&format!("model:{key}"), loaded);
         for o in &mut app.scene.objects {
-            if model_key(o) == Some(&key) {
-                o.size = size;
+            if model_key(o) == Some(key) {
+                // A turned mesh has other proportions; a new unit keeps the user's scaling.
+                o.size = match old {
+                    Some(old) if !turned => fit(std::array::from_fn(|i| o.size[i] * size[i] / old[i].max(1e-6))),
+                    _ => size,
+                };
             }
         }
         app.changed(Change::Objects);
+        app.history.clear();
+        lines.push("The model was read with new options; undo history was cleared.".into());
     });
-    notify(&lines, false);
+    Ok(lines)
 }
 
 const UNITS: [(&str, Option<f32>); 5] =
@@ -428,7 +470,9 @@ fn options_changed() {
     let Some(&(_, unit)) = UNITS.iter().find(|(name, _)| *name == chosen) else { return };
     let key = with_app(|app| {
         let object = app.selected.and_then(|id| app.scene.object(id))?;
-        model_key(object).map(String::from)
+        let key = model_key(object).map(String::from)?;
+        // One at a time.
+        (!std::mem::replace(&mut app.library.rereading, true)).then_some(key)
     });
     if let Some(Some(key)) = key {
         spawn_local(reimport(key, up_z, unit));
@@ -477,6 +521,10 @@ pub fn refresh(app: &App) {
 
     let selected = app.selected.and_then(|id| app.scene.object(id)).and_then(model_key);
     ui::show("model-options", selected.is_some());
+    let rereading = app.library.rereading;
+    for id in ["#model-up", "#model-unit"] {
+        ui::set_enabled(id, !rereading);
+    }
     let Some(key) = selected else { return };
     let entry = app.library.entry(key);
     ui::show("model-choices", entry.is_some());
@@ -485,7 +533,8 @@ pub fn refresh(app: &App) {
         Some(e) => {
             let unit = UNITS.iter().find(|(_, u)| *u == e.unit).map_or("auto", |(name, _)| name);
             for (id, value) in [("model-up", if e.up_z { "z" } else { "y" }), ("model-unit", unit)] {
-                if let Some(select) = ui::element(id) {
+                // While re-reading, the entry still holds the old options.
+                if !rereading && let Some(select) = ui::element(id) {
                     ui::write(&select, value);
                 }
             }

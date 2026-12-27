@@ -59,6 +59,7 @@ features = [
     "Performance",
     "PointerEvent",
     "Storage",
+    "StorageEvent",
     "Url",
     "UrlSearchParams",
     "WebGl2RenderingContext",

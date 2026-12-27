@@ -55,6 +55,7 @@ fn start() -> Result<(), JsValue> {
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     ui::init();
     input::init();
+    store::watch();
     schedule_frames();
     Ok(())
 }

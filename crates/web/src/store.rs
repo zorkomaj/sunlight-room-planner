@@ -1,14 +1,50 @@
 //! Saved scene and test hooks in the page address.
 
-use crate::{demo, window};
+use crate::{demo, models, ui, window, with_app};
 use sunroom_scene::{Scene, ShadowMode};
-use web_sys::UrlSearchParams;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{StorageEvent, UrlSearchParams};
 
 const KEY: &str = "sunroom-planner:scene:v1";
 
-pub fn load() -> Option<Scene> {
-    let storage = window().local_storage().ok()??;
-    Scene::from_json(&storage.get_item(KEY).ok()??)
+const BACKUP_KEY: &str = "sunroom-planner:scene:backup";
+
+/// The saved room, and what to tell the user when there is one that cannot be read. Such a one is
+/// copied aside, because the next edit overwrites it.
+pub fn load() -> (Option<Scene>, Option<&'static str>) {
+    let Ok(Some(storage)) = window().local_storage() else { return (None, None) };
+    let Ok(Some(text)) = storage.get_item(KEY) else { return (None, None) };
+    if let Some(scene) = Scene::from_json(&text) {
+        return (Some(scene), None);
+    }
+    let kept = storage.get_item(BACKUP_KEY).ok().flatten().as_deref() == Some(&text)
+        || storage.set_item(BACKUP_KEY, &text).is_ok();
+    let notice = if kept {
+        "Saved room could not be read; a copy was kept."
+    } else {
+        "Saved room could not be read, and no copy could be kept."
+    };
+    (None, Some(notice))
+}
+
+/// Follows saves made by other tabs. The browser sends no `storage` event to the tab that wrote.
+pub fn watch() {
+    ui::listen(&window(), "storage", |e: StorageEvent| {
+        if e.key().as_deref() != Some(KEY) {
+            return;
+        }
+        let Some(scene) = e.new_value().and_then(|text| Scene::from_json(&text)) else { return };
+        // A visit with test hooks stays as it was asked for.
+        let adopted = with_app(|app| {
+            if app.persist {
+                app.adopt(scene);
+            }
+            app.persist
+        });
+        if adopted == Some(true) {
+            spawn_local(models::load_referenced());
+        }
+    });
 }
 
 /// Returns false when the browser refused (storage full or disabled).

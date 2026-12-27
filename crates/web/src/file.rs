@@ -155,6 +155,11 @@ async fn load(text: String) {
     drop(text);
     notify(&[], false);
     let mut failed = 0;
+    let mut lines = Vec::new();
+    // The same limit of triangles as for importing a file, counted for the room being loaded.
+    let embedded: BTreeSet<String> = models.iter().filter_map(|m| get_field(m, "key").as_string()).collect();
+    let mut triangles = with_app(|app| models::triangles_besides(app, &scene, &embedded)).unwrap_or(0);
+    let mut skipped = BTreeSet::new();
     for model in models {
         models::next_frame().await;
         let Some(mut record) = decode(&model) else {
@@ -166,7 +171,17 @@ async fn load(text: String) {
             continue;
         };
         record.triangles = imported.triangles;
-        storage::put(&record).await;
+        if models::uses(&scene, &record.key) {
+            if triangles + record.triangles > models::TRIANGLE_BUDGET {
+                lines.push(models::too_many(&record.name));
+                skipped.insert(record.key);
+                continue;
+            }
+            triangles += record.triangles;
+        }
+        if !storage::put(&record).await {
+            lines.push(models::not_stored(&record.name));
+        }
         with_app(|app| {
             // The embedded model replaces one already stored under the same key.
             app.library.put(&record, imported);
@@ -174,11 +189,19 @@ async fn load(text: String) {
             app.replace_loaded(&format!("model:{}", record.key), loaded);
         });
     }
-    with_app(|app| app.edit(|app| app.set_scene(scene)));
+    with_app(|app| {
+        for key in &skipped {
+            app.drop_model(key);
+        }
+        app.edit(|app| app.set_scene(scene));
+    });
     if failed > 0 {
-        report(&format!("{failed} model(s) in the file were damaged and have been left out."));
+        lines.push(format!("{failed} model(s) in the file were damaged and have been left out."));
     }
-    models::load_referenced().await;
+    lines.extend(models::load_stored(&skipped).await);
+    if !lines.is_empty() {
+        notify(&lines, true);
+    }
 }
 
 async fn import(file: web_sys::File) {

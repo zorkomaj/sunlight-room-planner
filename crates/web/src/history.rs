@@ -75,6 +75,16 @@ impl History {
         self.push(before.clone(), true);
     }
 
+    /// Whether two scenes differ at most in date, time and view settings.
+    pub fn same_room(&self, a: &Scene, b: &Scene) -> bool {
+        same_content(a, b)
+    }
+
+    /// Forgets all entries, for changes that cannot be undone.
+    pub fn clear(&mut self) {
+        *self = History::default();
+    }
+
     pub fn end(&mut self) {
         self.pending = None;
     }

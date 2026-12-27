@@ -21,6 +21,14 @@ use sunroom_solar::days_in_year;
 use sunroom_trace::{Blas, GpuScene, Instance, Tlas, pack};
 
 const SAVE_DELAY_MS: f64 = 500.0;
+/// Main thread time aimed for per frame, and the heat map's share of it: what is left over,
+/// within these limits.
+const FRAME_MS: f64 = 13.0;
+const HEAT_LEAST_MS: f64 = 1.0;
+const HEAT_MOST_MS: f64 = 10.0;
+const HEAT_MOVING_MS: f64 = 3.0;
+/// The camera counts as moving for this long after it last changed.
+const MOVING_MS: f64 = 200.0;
 /// Mesh index of the room shell and of the unit box.
 const SHELL: usize = 0;
 const BOX: usize = 1;
@@ -133,11 +141,12 @@ pub struct App {
     redraw: bool,
     ui_dirty: bool,
     save_at: Option<f64>,
-    persist: bool,
+    pub persist: bool,
     day_fraction: f64,
     last_frame: f64,
     /// Whether the previous frame drew, and smoothed intervals between such frames.
     drew_last: bool,
+    camera_moved_at: f64,
     interval_ms: f64,
     work_ms: f64,
     fps_at: f64,
@@ -149,7 +158,7 @@ impl App {
     pub fn new() -> Result<App, String> {
         let canvas = ui::canvas().ok_or("the page has no #view canvas")?;
         let hooks = Hooks::from_address();
-        let saved = if hooks.fresh { None } else { store::load() };
+        let (saved, load_failure) = if hooks.fresh { (None, None) } else { store::load() };
         let mut scene = hooks.demo_room().or(saved).unwrap_or_else(Scene::default_room);
         hooks.apply(&mut scene);
 
@@ -198,6 +207,7 @@ impl App {
             day_fraction: 0.0,
             last_frame: now(),
             drew_last: false,
+            camera_moved_at: f64::NEG_INFINITY,
             interval_ms: 0.0,
             work_ms: 0.0,
             fps_at: 0.0,
@@ -205,6 +215,10 @@ impl App {
             status: String::new(),
             scene,
         };
+        if let Some(notice) = load_failure {
+            app.error_notice = notice.into();
+            app.notice = notice.into();
+        }
         app.reveal = match app.room_sel {
             Some(RoomSel::Section(id)) => Some(Reveal::Section(id)),
             Some(RoomSel::Window(id)) => Some(Reveal::Window(id)),
@@ -221,6 +235,7 @@ impl App {
     pub fn changed(&mut self, kind: Change) {
         self.redraw = true;
         if kind == Change::Camera {
+            self.camera_moved_at = now();
             return;
         }
         self.ui_dirty = true;
@@ -239,7 +254,7 @@ impl App {
             Change::Camera | Change::Selection | Change::Settings => {}
         }
         if matches!(kind, Change::Objects | Change::Shell | Change::Location) {
-            self.heat.invalidate(now);
+            self.heat.scene_edited(now, &self.scene);
         }
         if kind == Change::Shell {
             self.framing_due = true;
@@ -314,6 +329,19 @@ impl App {
         }
     }
 
+    /// Takes the room another tab saved. It is not written back, so the two cannot ping-pong.
+    pub fn adopt(&mut self, scene: Scene) {
+        if self.scene == scene {
+            return;
+        }
+        if !self.history.same_room(&self.scene, &scene) {
+            self.history.push_whole(&self.scene);
+        }
+        self.restore(scene);
+        self.save_at = None;
+        self.notice = "Room updated from another tab".into();
+    }
+
     fn restore(&mut self, scene: Scene) {
         self.scene = scene;
         self.drag = Drag::None;
@@ -384,6 +412,21 @@ impl App {
         }
     }
 
+    /// Forgets a loaded model, so that objects using it are drawn as boxes.
+    pub fn drop_model(&mut self, key: &str) {
+        self.library.meshes.remove(key);
+        self.release_mesh(&format!("model:{key}"));
+    }
+
+    fn release_mesh(&mut self, key: &str) {
+        let Some(i) = self.meshes.index.remove(key) else { return };
+        let cube = unit_box();
+        self.gfx.replace_mesh(i, &cube);
+        self.meshes.blases[i] = Blas::build(&cube.positions, &cube.indices);
+        self.meshes.free.push(i);
+        (self.dirty.meshes, self.dirty.objects, self.redraw) = (true, true, true);
+    }
+
     /// A mesh the objects may be waiting for has become available.
     pub fn meshes_changed(&mut self) {
         self.dirty.objects = true;
@@ -406,12 +449,7 @@ impl App {
         let unused: Vec<String> =
             self.meshes.index.keys().filter(|key| *key != "box" && !used.contains(*key)).cloned().collect();
         for key in unused {
-            let Some(i) = self.meshes.index.remove(&key) else { continue };
-            let cube = unit_box();
-            self.gfx.replace_mesh(i, &cube);
-            self.meshes.blases[i] = Blas::build(&cube.positions, &cube.indices);
-            self.meshes.free.push(i);
-            self.dirty.meshes = true;
+            self.release_mesh(&key);
         }
     }
 
@@ -617,7 +655,11 @@ impl App {
                 time.day_of_year = (time.day_of_year - 1 + whole as u32) % days + 1;
             }
         }
+        // Playback alone is not saved: it would keep moving the deadline of real edits (and
+        // flood other tabs). Stopping it saves.
+        let pending = self.save_at;
         self.changed(Change::Sun);
+        self.save_at = pending;
     }
 
     fn poll_programs(&mut self) {
@@ -661,21 +703,6 @@ impl App {
         }
         self.ease_camera(dt);
 
-        if self.scene.settings.show_heatmap {
-            let budget = if matches!(self.drag, Drag::None) { 6.0 } else { 2.0 };
-            let refreshed = self.heat.step(
-                begin,
-                budget,
-                &self.scene,
-                &self.shell,
-                &self.tlas,
-                &self.meshes.blases,
-                &mut self.gfx,
-            );
-            self.redraw |= refreshed;
-            self.ui_dirty |= refreshed;
-        }
-
         let drew = self.redraw && self.draw();
         if drew {
             self.redraw = false;
@@ -692,6 +719,31 @@ impl App {
         if self.save_at.is_some_and(|at| begin >= at) {
             self.save_now();
         }
+        // Last, so that the heat map gets only what the rest of this frame left over. A refreshed
+        // texture is drawn in the next frame.
+        if self.scene.settings.show_heatmap {
+            self.step_heat(begin);
+        }
+    }
+
+    fn step_heat(&mut self, begin: f64) {
+        let moving = !matches!(self.drag, Drag::None)
+            || self.camera_goal.is_some()
+            || begin - self.camera_moved_at < MOVING_MS;
+        let most = if moving { HEAT_MOVING_MS } else { HEAT_MOST_MS };
+        let budget = (FRAME_MS - (now() - begin)).min(most).max(HEAT_LEAST_MS);
+        let refreshed = self.heat.step(
+            begin,
+            budget,
+            &self.scene,
+            &self.shell,
+            &self.tlas,
+            &self.meshes.blases,
+            &mut self.gfx,
+        );
+        self.redraw |= refreshed;
+        // Only the legend, not the whole panel.
+        ui::heat_legend(self);
     }
 
     /// Writes a pending change to the browser storage.
