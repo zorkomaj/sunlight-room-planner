@@ -291,7 +291,9 @@ impl Scene {
         l.utc_offset_hours = fix64(l.utc_offset_hours, -12.0, 14.0, 0.0);
         l.bearing_deg = wrap_deg(l.bearing_deg);
         self.time.year = self.time.year.clamp(1, 9999);
-        self.time.day_of_year = self.time.day_of_year.clamp(1, 365);
+        let y = self.time.year;
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        self.time.day_of_year = self.time.day_of_year.clamp(1, if leap { 366 } else { 365 });
         self.time.minutes = fix64(self.time.minutes, 0.0, 1439.99, 720.0);
         self.settings.manual_sun = self
             .settings

@@ -101,3 +101,35 @@ fn sun_and_camera() {
     assert!(hit.unwrap().abs_diff_eq(Vec3::new(3.0, 0.0, 1.0), 1e-5));
     assert!(ray_plane_y(Vec3::Y, Vec3::Y, 0.0).is_none());
 }
+
+#[test]
+fn window_over_lower_neighbour() {
+    let mut s = Scene::default();
+    s.section_mut(1).unwrap().h = 4.0;
+    let low = s.add_section_beside(1, Side::East);
+    s.section_mut(low).unwrap().h = 2.6;
+    let id = s.add_window(1, Side::East);
+    let w = s.window_mut(id).unwrap();
+    (w.offset, w.width, w.height, w.sill) = (0.9, 1.2, 1.0, 2.8);
+    let shell = build_shell(&s);
+    assert_eq!(shell.openings.len(), 1);
+    assert!(close(shell.openings[0].u.cross(shell.openings[0].v).length(), 1.2));
+    assert!(shell.closed_windows.is_empty());
+
+    // The same height on both sides: there is no wall, so no hole.
+    s.section_mut(low).unwrap().h = 4.0;
+    let shell = build_shell(&s);
+    assert!(shell.openings.is_empty());
+    assert_eq!(shell.closed_windows, vec![id]);
+}
+
+#[test]
+fn leap_day_is_kept() {
+    let mut s = Scene::default();
+    (s.time.year, s.time.day_of_year) = (2028, 366);
+    s.sanitize();
+    assert_eq!(s.time.day_of_year, 366);
+    s.time.year = 2027;
+    s.sanitize();
+    assert_eq!(s.time.day_of_year, 365);
+}

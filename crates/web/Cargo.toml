@@ -7,15 +7,18 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 console_error_panic_hook = "0.1.7"
 glam = "0.34.4"
 glow = "0.18"
 js-sys = "0.3.108"
 sunroom-catalog = { version = "0.1.0", path = "../catalog" }
+sunroom-import = { version = "0.1.0", path = "../import" }
 sunroom-scene = { version = "0.1.0", path = "../scene" }
 sunroom-solar = { version = "0.1.0", path = "../solar" }
 sunroom-trace = { version = "0.1.0", path = "../trace" }
 wasm-bindgen = "=0.2.131"
+wasm-bindgen-futures = "0.4"
 
 [dependencies.web-sys]
 version = "0.3.108"
@@ -24,8 +27,11 @@ features = [
     "Blob",
     "BlobPropertyBag",
     "CssStyleDeclaration",
+    "DataTransfer",
     "Document",
     "DomStringMap",
+    "DomTokenList",
+    "DragEvent",
     "Element",
     "Event",
     "EventTarget",
@@ -37,6 +43,14 @@ features = [
     "HtmlElement",
     "HtmlInputElement",
     "HtmlSelectElement",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbObjectStoreParameters",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
     "KeyboardEvent",
     "Location",
     "MouseEvent",

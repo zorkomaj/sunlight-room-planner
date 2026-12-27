@@ -188,3 +188,24 @@ footer { padding: 8px 16px; border-top: 1px solid var(--line); font-size: 11px; 
 footer p { margin: 2px 0; overflow-wrap: anywhere; }
 #notice { color: var(--accent); }
 #notice:empty { display: none; }
+#notice.error { color: #ff8a80; }
+
+#stage.drop::after {
+  content: "Drop model files to import";
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  place-items: center;
+  border: 3px dashed var(--accent);
+  border-radius: 12px;
+  background: rgb(31 34 38 / 55%);
+  font-size: 18px;
+  pointer-events: none;
+}
+
+#models-panel { max-height: 260px; overflow-y: auto; }
+.model { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.model-name { overflow-wrap: anywhere; }
+.model small { color: var(--dim); }
+.model .row { margin: 4px 0 0; }
+.warn { margin: 6px 0 0; font-size: 12px; color: var(--accent); }

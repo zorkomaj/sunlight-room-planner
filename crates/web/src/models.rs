@@ -1,0 +1,575 @@
+//! The user's own 3D models: picking or dropping files, the library in the "My models" panel and
+//! the options of a selected model.
+//!
+//! Everything slow is asynchronous: take data out of the app, await, then enter it again.
+
+use crate::app::{App, Change, mesh_key};
+use crate::storage::{self, Record};
+use crate::{ui, window, with_app};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use sunroom_import::{Extras, Imported, Options, import_with};
+use sunroom_scene::{Mesh, Object, ObjectKind};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{DragEvent, Element, Event, File, FileList, HtmlInputElement, Node};
+
+/// Most triangles of all the different meshes in use together.
+const TRIANGLE_BUDGET: usize = 1_500_000;
+const MAX_FILE_BYTES: f64 = 100.0 * 1024.0 * 1024.0;
+/// The colour of a new box, for objects whose model was deleted.
+const BOX_COLOR: [f32; 3] = [0.6, 0.65, 0.7];
+
+/// What the panel knows about a stored model.
+pub struct ModelInfo {
+    pub key: String,
+    pub name: String,
+    pub triangles: usize,
+    pub up_z: bool,
+    pub unit: Option<f32>,
+    /// Extents in the file and suggested size; known once the model has been loaded.
+    pub source_size: Option<[f32; 3]>,
+    pub size: Option<[f32; 3]>,
+}
+
+#[derive(Default)]
+pub struct Library {
+    pub entries: Vec<ModelInfo>,
+    /// Loaded models by key.
+    pub meshes: HashMap<String, Mesh>,
+}
+
+impl Library {
+    pub fn entry(&self, key: &str) -> Option<&ModelInfo> {
+        self.entries.iter().find(|e| e.key == key)
+    }
+
+    pub fn put(&mut self, record: &Record, imported: Imported) {
+        let info = ModelInfo {
+            key: record.key.clone(),
+            name: record.name.clone(),
+            triangles: imported.triangles,
+            up_z: record.up_z,
+            unit: record.unit,
+            source_size: Some(imported.source_size),
+            size: Some(fit(imported.size)),
+        };
+        match self.entries.iter_mut().find(|e| e.key == info.key) {
+            Some(entry) => *entry = info,
+            None => self.entries.push(info),
+        }
+        self.meshes.insert(record.key.clone(), imported.mesh);
+    }
+}
+
+/// An object's size is limited per side; larger models are shrunk evenly to fit.
+pub fn fit(size: [f32; 3]) -> [f32; 3] {
+    let largest = size[0].max(size[1]).max(size[2]);
+    if largest > 10.0 { size.map(|v| v * 10.0 / largest) } else { size }
+}
+
+/// FNV-1a, 64 bit.
+pub fn hash(bytes: &[u8]) -> String {
+    let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{h:016x}")
+}
+
+pub fn build(record: &Record) -> Result<Imported, String> {
+    let options = Options { up_axis_z: record.up_z, unit_scale: record.unit };
+    import_with(&record.file, &record.bytes, &Extras { files: &record.extras }, &options)
+}
+
+fn model_key(object: &Object) -> Option<&str> {
+    match &object.kind {
+        ObjectKind::Model { key } => Some(key),
+        _ => None,
+    }
+}
+
+/// Triangles of the shell, the box and every different mesh the objects use.
+fn triangles_in_use(app: &App) -> usize {
+    let keys: BTreeSet<String> = app.scene.objects.iter().map(|o| mesh_key(&o.kind)).collect();
+    let meshes: usize = keys
+        .iter()
+        .map(|key| {
+            if let Some(name) = key.strip_prefix("preset:") {
+                sunroom_catalog::preset_mesh(name).map_or(0, |m| m.indices.len() / 3)
+            } else {
+                let mesh = key.strip_prefix("model:").and_then(|k| app.library.meshes.get(k));
+                mesh.map_or(0, |m| m.indices.len() / 3)
+            }
+        })
+        .sum();
+    app.shell.mesh.indices.len() / 3 + 12 + meshes
+}
+
+/// Whether the model may be shown in the room without going over the limit.
+fn within_budget(app: &App, key: &str, triangles: usize) -> bool {
+    let shown = app.library.meshes.contains_key(key) && app.scene.objects.iter().any(|o| model_key(o) == Some(key));
+    shown || triangles_in_use(app) + triangles <= TRIANGLE_BUDGET
+}
+
+fn too_many(name: &str) -> String {
+    format!("{name}: not added, the room would have more than {TRIANGLE_BUDGET} triangles of models.")
+}
+
+/// Lets the page paint before heavy work.
+pub async fn next_frame() {
+    let painted = js_sys::Promise::new(&mut |resolve, _| {
+        let after = Closure::once_into_js(move || {
+            let _ = window().set_timeout_with_callback(&resolve);
+        });
+        let _ = window().request_animation_frame(after.unchecked_ref());
+    });
+    let _ = JsFuture::from(painted).await;
+}
+
+/// Shows the lines in the notice, marked as an error when `error` is set.
+pub fn notify(lines: &[String], error: bool) {
+    let text = lines.join(" ");
+    with_app(|app| {
+        app.error_notice = if error { text.clone() } else { String::new() };
+        app.notice = text;
+        app.changed(Change::Selection);
+    });
+}
+
+async fn progress(text: String) {
+    notify(&[text], false);
+    next_frame().await;
+}
+
+/// Puts a loaded model into the room as one undoable step. False when the room is full.
+fn add_object(app: &mut App, key: &str) -> bool {
+    let (Some(entry), Some(section)) = (app.library.entry(key), app.scene.sections.first()) else { return false };
+    let mut pos = [section.x + section.w / 2.0, 0.0, section.z + section.d / 2.0];
+    while app.scene.objects.iter().any(|o| (o.pos[0] - pos[0]).abs() < 0.01 && (o.pos[2] - pos[2]).abs() < 0.01) {
+        pos[0] += 0.25;
+        pos[2] += 0.25;
+    }
+    let object = Object {
+        name: entry.name.clone(),
+        kind: ObjectKind::Model { key: key.into() },
+        pos,
+        size: entry.size.unwrap_or([1.0; 3]),
+        color: [1.0; 3],
+        ..Object::default()
+    };
+    let mut added = 0;
+    app.edit(|app| {
+        added = app.scene.add_object(object);
+        app.select_new(added);
+        app.changed(Change::Objects);
+    });
+    added != 0
+}
+
+async fn read_file(file: &File) -> Option<Vec<u8>> {
+    let buffer = JsFuture::from(file.array_buffer()).await.ok()?;
+    Some(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_lowercase())
+}
+
+/// The other files of a pick that a model of this kind can refer to.
+fn extras_for(file: &str, extras: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+    let kind = extension(file);
+    extras
+        .iter()
+        .filter(|(name, _)| match kind.as_str() {
+            "obj" => extension(name) == "mtl",
+            "gltf" | "glb" => extension(name) != "mtl",
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+async fn import_files(files: Vec<File>) {
+    let (mut lines, mut failed) = (Vec::new(), false);
+    let (mut models, mut extras) = (Vec::new(), Vec::new());
+    for file in files {
+        let name = file.name();
+        if file.size() > MAX_FILE_BYTES {
+            lines.push(format!("{name}: larger than 100 MB, not read."));
+            failed = true;
+            continue;
+        }
+        if ["glb", "gltf", "obj", "stl"].contains(&extension(&name).as_str()) {
+            models.push(file);
+        } else if let Some(bytes) = read_file(&file).await {
+            extras.push((name.to_lowercase(), bytes));
+        }
+    }
+    if models.is_empty() && lines.is_empty() {
+        lines.push("Choose a GLB, glTF, OBJ or STL file (together with the files it refers to).".into());
+        failed = true;
+    }
+    for file in models {
+        let file_name = file.name();
+        progress(format!("Importing {file_name}\u{2026}")).await;
+        let Some(bytes) = read_file(&file).await else {
+            lines.push(format!("{file_name}: could not be read."));
+            failed = true;
+            continue;
+        };
+        let key = hash(&bytes);
+        let old = storage::get(&key).await;
+        let stem = file_name.rsplit_once('.').map_or(file_name.as_str(), |(s, _)| s);
+        let mut own = extras_for(&file_name, &extras);
+        let (name, up_z, unit) = match old {
+            // The same file again: its name and options stay, and so do files not picked now.
+            Some(old) => {
+                if own.is_empty() {
+                    own = old.extras;
+                }
+                (old.name, old.up_z, old.unit)
+            }
+            None => (stem.chars().take(60).collect(), false, None),
+        };
+        let mut record = Record { key, name, file: file_name.clone(), bytes, extras: own, up_z, unit, triangles: 0 };
+        let imported = match build(&record) {
+            Ok(imported) => imported,
+            Err(message) => {
+                lines.push(format!("{file_name}: {message}."));
+                failed = true;
+                continue;
+            }
+        };
+        record.triangles = imported.triangles;
+        if with_app(|app| within_budget(app, &record.key, record.triangles)) != Some(true) {
+            lines.push(too_many(&file_name));
+            failed = true;
+            continue;
+        }
+        if !storage::put(&record).await {
+            lines.push(format!("{file_name}: the browser could not store it; it will be gone after a reload."));
+            failed = true;
+        }
+        lines.extend(imported.warnings.iter().map(|w| format!("{file_name}: {w}.")));
+        if imported.size.iter().any(|&v| v > 10.0) {
+            lines.push(format!("{file_name}: shrunk to fit the 10 m limit."));
+        }
+        with_app(|app| {
+            app.library.put(&record, imported);
+            let loaded = app.library.meshes.get(&record.key).cloned();
+            app.replace_loaded(&format!("model:{}", record.key), loaded);
+            if !add_object(app, &record.key) {
+                lines.push(format!("{file_name}: the room is full, so it is only in My models."));
+                failed = true;
+            }
+        });
+    }
+    notify(&lines, failed);
+}
+
+fn pick(list: Option<FileList>) {
+    let Some(list) = list else { return };
+    let files: Vec<File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
+    if !files.is_empty() {
+        spawn_local(import_files(files));
+    }
+}
+
+/// Loads one stored model into the library.
+async fn load(key: &str) -> Result<(), String> {
+    let Some(record) = storage::get(key).await else { return Err("it is not in this browser's storage".into()) };
+    let imported = build(&record)?;
+    with_app(|app| {
+        if !within_budget(app, key, imported.triangles) {
+            return Err(format!("the room would have more than {TRIANGLE_BUDGET} triangles of models"));
+        }
+        app.library.put(&record, imported);
+        app.meshes_changed();
+        Ok(())
+    })
+    .unwrap_or(Ok(()))
+}
+
+/// Loads every model the room refers to; until then, and where that fails, it is drawn as a box.
+pub async fn load_referenced() {
+    let wanted: BTreeMap<String, String> = with_app(|app| {
+        let objects = app.scene.objects.iter();
+        objects
+            .filter_map(|o| Some((model_key(o)?.to_string(), o.name.clone())))
+            .filter(|(key, _)| !app.library.meshes.contains_key(key))
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut lines = Vec::new();
+    for (key, name) in wanted {
+        next_frame().await;
+        if let Err(why) = load(&key).await {
+            lines.push(format!("Model of \"{name}\" shown as a box: {why}."));
+        }
+    }
+    if !lines.is_empty() {
+        notify(&lines, true);
+    }
+}
+
+/// Lists the stored models, then loads those in use.
+async fn startup() {
+    for key in storage::keys().await {
+        let Some(record) = storage::get(&key).await else { continue };
+        with_app(|app| {
+            if app.library.entry(&record.key).is_none() {
+                app.library.entries.push(ModelInfo {
+                    key: record.key,
+                    name: record.name,
+                    triangles: record.triangles,
+                    up_z: record.up_z,
+                    unit: record.unit,
+                    source_size: None,
+                    size: None,
+                });
+                app.changed(Change::Selection);
+            }
+        });
+    }
+    load_referenced().await;
+}
+
+async fn add_to_room(key: String) {
+    let loaded = with_app(|app| app.library.meshes.contains_key(&key)).unwrap_or(false);
+    if !loaded {
+        progress("Loading the model\u{2026}".into()).await;
+        if let Err(why) = load(&key).await {
+            return notify(&[format!("Not added: {why}.")], true);
+        }
+        notify(&[], false);
+    }
+    with_app(|app| {
+        let Some((name, triangles)) = app.library.entry(&key).map(|e| (e.name.clone(), e.triangles)) else { return };
+        if !within_budget(app, &key, triangles) {
+            app.error_notice = too_many(&name);
+            app.notice = app.error_notice.clone();
+        } else {
+            add_object(app, &key);
+        }
+        app.changed(Change::Selection);
+    });
+}
+
+/// Removes a model from the library. Asks first, so it must run while the app is not borrowed.
+fn delete(key: String) {
+    let found = with_app(|app| {
+        let name = app.library.entry(&key)?.name.clone();
+        let used = app.scene.objects.iter().filter(|o| model_key(o) == Some(&key)).count();
+        Some((name, used))
+    });
+    let Some(Some((name, used))) = found else { return };
+    let mut question = format!("Delete the model \"{name}\"?");
+    if used > 0 {
+        question += &format!(" {used} object(s) using it will become plain boxes.");
+    }
+    if !window().confirm_with_message(&question).unwrap_or(false) {
+        return;
+    }
+    with_app(|app| {
+        app.library.entries.retain(|e| e.key != key);
+        app.library.meshes.remove(&key);
+        for o in &mut app.scene.objects {
+            if model_key(o) == Some(&key) {
+                o.kind = ObjectKind::Box;
+                if o.color == [1.0; 3] {
+                    o.color = BOX_COLOR;
+                }
+            }
+        }
+        app.changed(Change::Objects);
+    });
+    spawn_local(async move { storage::delete(&key).await });
+}
+
+/// Builds a model again from its stored bytes with other options.
+async fn reimport(key: String, up_z: bool, unit: Option<f32>) {
+    progress("Reading the model again\u{2026}".into()).await;
+    let Some(mut record) = storage::get(&key).await else {
+        return notify(&["The model is not in this browser's storage.".into()], true);
+    };
+    (record.up_z, record.unit) = (up_z, unit);
+    let imported = match build(&record) {
+        Ok(imported) => imported,
+        Err(message) => return notify(&[format!("{}: {message}.", record.file)], true),
+    };
+    record.triangles = imported.triangles;
+    storage::put(&record).await;
+    let mut lines = imported.warnings.clone();
+    if imported.size.iter().any(|&v| v > 10.0) {
+        lines.push("Shrunk to fit the 10 m limit.".into());
+    }
+    with_app(|app| {
+        // Deleted while it was being read.
+        if app.library.entry(&key).is_none() {
+            return;
+        }
+        let size = fit(imported.size);
+        app.library.put(&record, imported);
+        let loaded = app.library.meshes.get(&key).cloned();
+        app.replace_loaded(&format!("model:{key}"), loaded);
+        for o in &mut app.scene.objects {
+            if model_key(o) == Some(&key) {
+                o.size = size;
+            }
+        }
+        app.changed(Change::Objects);
+    });
+    notify(&lines, false);
+}
+
+const UNITS: [(&str, Option<f32>); 5] =
+    [("auto", None), ("m", Some(1.0)), ("cm", Some(0.01)), ("mm", Some(0.001)), ("in", Some(0.0254))];
+
+fn options_changed() {
+    let up_z = ui::value("model-up") == "z";
+    let chosen = ui::value("model-unit");
+    let Some(&(_, unit)) = UNITS.iter().find(|(name, _)| *name == chosen) else { return };
+    let key = with_app(|app| {
+        let object = app.selected.and_then(|id| app.scene.object(id))?;
+        model_key(object).map(String::from)
+    });
+    if let Some(Some(key)) = key {
+        spawn_local(reimport(key, up_z, unit));
+    }
+}
+
+fn row(key: &str) -> String {
+    format!(
+        "<div class=\"model\" data-key=\"{key}\"><div class=\"model-name\"></div><small></small>\
+         <div class=\"row\"><button type=\"button\" data-act=\"add\">Add to room</button>\
+         <button type=\"button\" data-act=\"delete\">Delete</button></div></div>"
+    )
+}
+
+/// Keys come from storage and room files; only the planner's own form goes into the page.
+fn is_key(key: &str) -> bool {
+    key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Fires no events, so it is safe while the app is borrowed.
+pub fn refresh(app: &App) {
+    let shown: Vec<&ModelInfo> = app.library.entries.iter().filter(|e| is_key(&e.key)).collect();
+    ui::show("no-models", shown.is_empty());
+    if let Some(list) = ui::element("models-panel") {
+        let shape: String = shown.iter().map(|e| e.key.as_str()).collect::<Vec<_>>().join(" ");
+        if list.get_attribute("data-shape").as_deref() != Some(&shape) {
+            list.set_inner_html(&shown.iter().map(|e| row(&e.key)).collect::<String>());
+            let _ = list.set_attribute("data-shape", &shape);
+        }
+        for entry in &shown {
+            let used = app.scene.objects.iter().filter(|o| model_key(o) == Some(&entry.key)).count();
+            let find = |part: &str| {
+                let selector = format!("#models-panel [data-key=\"{}\"] {part}", entry.key);
+                ui::document().query_selector(&selector).ok().flatten()
+            };
+            let detail = format!("{} triangles \u{b7} used by {used}", entry.triangles);
+            for (part, text) in [(".model-name", &entry.name), ("small", &detail)] {
+                if let Some(e) = find(part)
+                    && e.text_content().as_deref() != Some(text)
+                {
+                    e.set_text_content(Some(text));
+                }
+            }
+        }
+    }
+
+    let selected = app.selected.and_then(|id| app.scene.object(id)).and_then(model_key);
+    ui::show("model-options", selected.is_some());
+    let Some(key) = selected else { return };
+    let entry = app.library.entry(key);
+    ui::show("model-choices", entry.is_some());
+    let info = match entry {
+        None => "This model is not in this browser's storage. Import its file again.".into(),
+        Some(e) => {
+            let unit = UNITS.iter().find(|(_, u)| *u == e.unit).map_or("auto", |(name, _)| name);
+            for (id, value) in [("model-up", if e.up_z { "z" } else { "y" }), ("model-unit", unit)] {
+                if let Some(select) = ui::element(id) {
+                    ui::write(&select, value);
+                }
+            }
+            match e.source_size {
+                Some([w, h, d]) => {
+                    format!("In the file: {w:.3} \u{d7} {h:.3} \u{d7} {d:.3} units, {} triangles", e.triangles)
+                }
+                None => "Loading\u{2026}".into(),
+            }
+        }
+    };
+    ui::set_text("model-info", &info);
+}
+
+fn carries_files(e: &DragEvent) -> bool {
+    e.data_transfer().is_some_and(|d| d.types().includes(&"Files".into(), 0))
+}
+
+fn highlight(on: bool) {
+    if let Some(stage) = ui::element("stage") {
+        let _ = stage.class_list().toggle_with_force("drop", on);
+    }
+}
+
+fn init_drop() {
+    // A file dropped beside the view must not make the browser leave the page.
+    for event in ["dragover", "drop"] {
+        ui::listen(&ui::document(), event, |e: DragEvent| {
+            if carries_files(&e) {
+                e.prevent_default();
+            }
+        });
+    }
+    let Some(stage) = ui::element("stage") else { return };
+    for event in ["dragenter", "dragover"] {
+        ui::listen(&stage, event, |e: DragEvent| {
+            if carries_files(&e) {
+                e.prevent_default();
+                highlight(true);
+            }
+        });
+    }
+    let area: Element = stage.clone();
+    ui::listen(&stage, "dragleave", move |e: DragEvent| {
+        let to = e.related_target().and_then(|t| t.dyn_into::<Node>().ok());
+        if !area.contains(to.as_ref()) {
+            highlight(false);
+        }
+    });
+    ui::listen(&stage, "drop", |e: DragEvent| {
+        e.prevent_default();
+        highlight(false);
+        pick(e.data_transfer().and_then(|d| d.files()));
+    });
+}
+
+pub fn init() {
+    if let Some(input) = ui::element("model-file").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) {
+        let picker = input.clone();
+        ui::on_click("import-model", move || picker.click());
+        let source = input.clone();
+        ui::listen(&input, "change", move |_: Event| {
+            pick(source.files());
+            // So that choosing the same file again is noticed. The files are already taken.
+            source.set_value("");
+        });
+    }
+    if let Some(list) = ui::element("models-panel") {
+        ui::listen(&list, "click", |e: Event| {
+            let Some(button) = ui::target(&e).and_then(|t| t.closest("[data-act]").ok().flatten()) else { return };
+            let key = button.closest("[data-key]").ok().flatten().and_then(|r| r.get_attribute("data-key"));
+            let Some(key) = key else { return };
+            match button.get_attribute("data-act").as_deref() {
+                Some("add") => spawn_local(add_to_room(key)),
+                Some("delete") => delete(key),
+                _ => {}
+            }
+        });
+    }
+    for id in ["model-up", "model-unit"] {
+        if let Some(e) = ui::element(id) {
+            ui::listen(&e, "change", |_: Event| options_changed());
+        }
+    }
+    init_drop();
+    spawn_local(startup());
+}

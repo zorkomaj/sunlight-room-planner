@@ -173,7 +173,8 @@ fn window_html(scene: &Scene, id: u32, index: usize) -> String {
          <button type=\"button\" class=\"small\" data-act=\"remove-window\">Remove</button></div>\
          <div class=\"row\"><select data-field=\"section\" aria-label=\"Section\">{}</select>\
          <select data-field=\"side\" aria-label=\"Side\">{}</select></div>\
-         <div class=\"fields four\">{fields}</div></div>",
+         <div class=\"fields four\">{fields}</div>\
+         <p class=\"warn\" hidden>No opening: this part of the wall is inside the room.</p></div>",
         index + 1,
         section_options(scene),
         side_options(),
@@ -336,7 +337,9 @@ fn act(app: &mut App, id: u32, name: &str) -> Option<u32> {
                         ObjectKind::Preset { name } => {
                             o.size = sunroom_catalog::preset(name).map_or(o.size, |p| p.size);
                         }
-                        ObjectKind::Model { .. } => {}
+                        ObjectKind::Model { key } => {
+                            o.size = app.library.entry(key).and_then(|e| e.size).unwrap_or(o.size);
+                        }
                     },
                 }
                 Change::Objects
@@ -492,6 +495,12 @@ pub fn refresh(app: &App) {
             let current = id.is_some() && id == selected;
             let _ = card.set_attribute("aria-current", if current { "true" } else { "false" });
         }
+    }
+    for warning in ui::all("#windows-panel .warn") {
+        let card = warning.closest("[data-id]").ok().flatten();
+        let id = card.and_then(|c| c.get_attribute("data-id")?.parse::<u32>().ok());
+        let closed = id.is_some_and(|id| app.shell.closed_windows.contains(&id));
+        let _ = if closed { warning.remove_attribute("hidden") } else { warning.set_attribute("hidden", "") };
     }
     ui::show("selection-group", app.selected.is_some());
     ui::show("no-objects", app.scene.objects.is_empty());

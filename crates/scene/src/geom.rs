@@ -39,6 +39,8 @@ pub struct Shell {
     pub mesh: Mesh,
     /// Window holes actually cut, one or more per window.
     pub openings: Vec<Quad>,
+    /// Ids of windows that got no hole, because their part of the wall is inside the room.
+    pub closed_windows: Vec<u32>,
     /// [x0, z0, x1, z1], non-overlapping, covering the floor union.
     pub floor_rects: Vec<[f32; 4]>,
     pub bounds_min: Vec3,
@@ -85,8 +87,11 @@ fn grid_lines(mut values: Vec<f32>) -> Vec<f32> {
     values
 }
 
-/// Window hole as (line, side, [a0, a1], [y0, y1]).
-fn window_spans(scene: &Scene) -> Vec<(f32, Side, [f32; 2], [f32; 2])> {
+/// Window hole as (line, side, [a0, a1], [y0, y1], window id).
+type WindowSpan = (f32, Side, [f32; 2], [f32; 2], u32);
+
+/// The holes the windows ask for.
+fn window_spans(scene: &Scene) -> Vec<WindowSpan> {
     scene
         .windows
         .iter()
@@ -99,7 +104,7 @@ fn window_spans(scene: &Scene) -> Vec<(f32, Side, [f32; 2], [f32; 2])> {
                 Side::East => (s.x + s.w, s.z),
             };
             let a0 = start + w.offset;
-            Some((line, w.side, [a0, a0 + w.width], [w.sill, w.sill + w.height]))
+            Some((line, w.side, [a0, a0 + w.width], [w.sill, w.sill + w.height], w.id))
         })
         .collect()
 }
@@ -151,13 +156,18 @@ pub fn ray_quad(origin: Vec3, dir: Vec3, q: &Quad) -> Option<f32> {
 }
 
 /// Triangulate a wall piece around the window holes that overlap it.
-fn emit_wall(shell: &mut Shell, wall: &Wall, windows: &[(f32, Side, [f32; 2], [f32; 2])]) {
+fn emit_wall(shell: &mut Shell, wall: &Wall, windows: &[WindowSpan]) {
     let holes: Vec<[f32; 4]> = windows
         .iter()
         .filter(|(line, side, ..)| *side == wall.side && (line - wall.line).abs() < 2.0 * MERGE)
-        .filter_map(|&(_, _, a, y)| {
+        .filter_map(|&(_, _, a, y, id)| {
             let h = [a[0].max(wall.a[0]), a[1].min(wall.a[1]), y[0].max(wall.y[0]), y[1].min(wall.y[1])];
-            (h[1] - h[0] > MERGE && h[3] - h[2] > MERGE).then_some(h)
+            let cut = h[1] - h[0] > MERGE && h[3] - h[2] > MERGE;
+            if cut {
+                // Taken off the list of closed windows.
+                shell.closed_windows.retain(|&other| other != id);
+            }
+            cut.then_some(h)
         })
         .collect();
     for h in &holes {
@@ -201,7 +211,7 @@ pub fn build_shell(scene: &Scene) -> Shell {
     let cell = |i: usize, k: usize| if i < nx && k < nz { cells[k * nx + i] } else { None };
 
     let windows = window_spans(scene);
-    let mut shell = Shell::default();
+    let mut shell = Shell { closed_windows: windows.iter().map(|w| w.4).collect(), ..Shell::default() };
     for k in 0..nz {
         for i in 0..nx {
             let Some(h) = cell(i, k) else { continue };
@@ -223,8 +233,8 @@ pub fn build_shell(scene: &Scene) -> Shell {
             for (side, neighbour, line, a) in edges {
                 match neighbour {
                     None => emit_wall(&mut shell, &Wall { side, line, a, y: [0.0, h] }, &windows),
-                    // Step wall: never cut by windows.
-                    Some(n) if n < h - MERGE => emit_wall(&mut shell, &Wall { side, line, a, y: [n, h] }, &[]),
+                    // Step wall above a lower neighbour: a high window looks out over its roof.
+                    Some(n) if n < h - MERGE => emit_wall(&mut shell, &Wall { side, line, a, y: [n, h] }, &windows),
                     Some(_) => {}
                 }
             }

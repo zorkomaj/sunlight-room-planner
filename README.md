@@ -21,6 +21,19 @@ py serve.py
 
 Then open http://localhost:8137. The room is saved in the browser's local storage.
 
+Imported models are kept in the browser's IndexedDB. "Export with models" writes them into the room
+file, so that it can be opened elsewhere.
+
+## Hosting on GitHub Pages
+
+The `docs` folder is the whole site. Run `./build.ps1`, commit `docs` including `docs/pkg`, then in
+the repository go to Settings > Pages > Deploy from a branch and choose `main` and `/docs`.
+
+- On a free account the repository has to be public.
+- Saved rooms and models live in one browser and belong to one address: a room saved on localhost
+  does not appear on the hosted page. Use Export and Import to move it.
+- The app makes no network requests beyond its own files.
+
 ## Controls
 
 - Drag: orbit. Right-drag or Shift+drag: pan. Wheel: zoom. Double-click: frame the room.

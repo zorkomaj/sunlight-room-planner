@@ -4,6 +4,7 @@
 use crate::gfx::{Build, DrawItem, Frame, Gfx, Method};
 use crate::heat::HeatRunner;
 use crate::history::History;
+use crate::models::Library;
 use crate::gesture::Drag;
 use crate::{handles, labels};
 use crate::overlay::Overlay;
@@ -11,11 +12,12 @@ use crate::store::{self, Hooks};
 use crate::sun::Sun;
 use crate::{now, ui};
 use glam::{Affine3A, Mat4, Vec2, Vec3, Vec4};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use sunroom_scene::{
     Mesh, Object, ObjectKind, OrbitCamera, Scene, ShadowMode, Shell, Window, build_shell, object_matrix, sun_dir_room,
     unit_box, window_quad,
 };
+use sunroom_solar::days_in_year;
 use sunroom_trace::{Blas, GpuScene, Instance, Tlas, pack};
 
 const SAVE_DELAY_MS: f64 = 500.0;
@@ -70,17 +72,13 @@ pub fn mesh_key(kind: &ObjectKind) -> String {
     }
 }
 
-/// Meshes made on demand, the first time an object needs them; imported models are handed to
-/// [`App::register_mesh`] instead.
-fn builtin_mesh(key: &str) -> Option<Mesh> {
-    sunroom_catalog::preset_mesh(key.strip_prefix("preset:")?)
-}
-
 /// Meshes by index: 0 = shell, 1 = unit box, then whatever was registered. The same index is used
 /// for the ray tracing structures and the GL buffers.
 struct Meshes {
     index: HashMap<String, usize>,
     blases: Vec<Blas>,
+    /// Indices of meshes no object uses any more, to be filled again.
+    free: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -116,6 +114,9 @@ pub struct App {
     pub sun: Sun,
     /// Shown in the panel until replaced.
     pub notice: String,
+    /// The notice is shown as an error while it equals this.
+    pub error_notice: String,
+    pub library: Library,
     pub heat: HeatRunner,
     pub gfx: Gfx,
     /// The graphics context is gone; nothing can be drawn.
@@ -178,13 +179,15 @@ impl App {
             play_speed: 1.0,
             shell,
             notice: String::new(),
+            error_notice: String::new(),
+            library: Library::default(),
             heat: HeatRunner::new(),
             gfx,
             lost: false,
             view_size: Vec2::ONE,
             fps_text: String::new(),
             gpu_scene: pack(&blases, &tlas),
-            meshes: Meshes { index: HashMap::from([("box".into(), BOX)]), blases },
+            meshes: Meshes { index: HashMap::from([("box".into(), BOX)]), blases, free: Vec::new() },
             tlas,
             scene_fits: true,
             dirty: Dirty { shell: true, objects: true, meshes: true, sun: true },
@@ -349,8 +352,18 @@ impl App {
                 self.meshes.blases[i] = blas;
             }
             None => {
-                let i = self.gfx.add_mesh(mesh)?;
-                self.meshes.blases.push(blas);
+                let i = match self.meshes.free.pop() {
+                    Some(i) => {
+                        self.gfx.replace_mesh(i, mesh);
+                        self.meshes.blases[i] = blas;
+                        i
+                    }
+                    None => {
+                        let i = self.gfx.add_mesh(mesh)?;
+                        self.meshes.blases.push(blas);
+                        i
+                    }
+                };
                 self.meshes.index.insert(key.into(), i);
             }
         }
@@ -359,6 +372,47 @@ impl App {
         self.redraw = true;
         self.heat.invalidate(now());
         Ok(())
+    }
+
+    /// Replaces the mesh under `key` if it is registered.
+    pub fn replace_loaded(&mut self, key: &str, mesh: Option<Mesh>) {
+        if let Some(mesh) = mesh
+            && self.meshes.index.contains_key(key)
+            && let Err(e) = self.register_mesh(key, &mesh)
+        {
+            self.notice = format!("Could not load {key}: {e}");
+        }
+    }
+
+    /// A mesh the objects may be waiting for has become available.
+    pub fn meshes_changed(&mut self) {
+        self.dirty.objects = true;
+        self.redraw = true;
+        self.ui_dirty = true;
+        self.heat.invalidate(now());
+    }
+
+    /// The mesh for a key: a preset, or an imported model that has been loaded.
+    fn source_mesh(&self, key: &str) -> Option<Mesh> {
+        match key.strip_prefix("model:") {
+            Some(model) => self.library.meshes.get(model).cloned(),
+            None => sunroom_catalog::preset_mesh(key.strip_prefix("preset:")?),
+        }
+    }
+
+    /// Frees the meshes no object uses, so that they do not count towards the size of the scene.
+    fn release_unused_meshes(&mut self) {
+        let used: HashSet<String> = self.scene.objects.iter().map(|o| mesh_key(&o.kind)).collect();
+        let unused: Vec<String> =
+            self.meshes.index.keys().filter(|key| *key != "box" && !used.contains(*key)).cloned().collect();
+        for key in unused {
+            let Some(i) = self.meshes.index.remove(&key) else { continue };
+            let cube = unit_box();
+            self.gfx.replace_mesh(i, &cube);
+            self.meshes.blases[i] = Blas::build(&cube.positions, &cube.indices);
+            self.meshes.free.push(i);
+            self.dirty.meshes = true;
+        }
     }
 
     /// Index of the object's mesh; the unit box while its own mesh is missing.
@@ -378,7 +432,7 @@ impl App {
             if self.meshes.index.contains_key(&key) {
                 continue;
             }
-            if let Some(mesh) = builtin_mesh(&key) {
+            if let Some(mesh) = self.source_mesh(&key) {
                 if let Err(e) = self.register_mesh(&key, &mesh) {
                     self.notice = format!("Could not load {key}: {e}");
                 }
@@ -396,6 +450,7 @@ impl App {
             self.dirty.meshes = true;
         }
         if self.dirty.objects {
+            self.release_unused_meshes();
             self.load_missing_meshes();
         }
         if self.dirty.objects || self.dirty.meshes {
@@ -558,7 +613,8 @@ impl App {
                 self.day_fraction += seconds * 15.0;
                 let whole = self.day_fraction.floor();
                 self.day_fraction -= whole;
-                time.day_of_year = (time.day_of_year - 1 + whole as u32) % 365 + 1;
+                let days = days_in_year(time.year);
+                time.day_of_year = (time.day_of_year - 1 + whole as u32) % days + 1;
             }
         }
         self.changed(Change::Sun);

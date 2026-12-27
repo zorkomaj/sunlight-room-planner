@@ -3,11 +3,11 @@
 
 use crate::app::{App, Change, Play, Reveal};
 use crate::gfx::Method;
-use crate::{catalogue, editor, file, heat, sun, window, with_app};
+use crate::{catalogue, editor, file, heat, models, sun, window, with_app};
 use std::cell::RefCell;
 use std::rc::Rc;
 use sunroom_scene::{Scene, ShadowMode};
-use sunroom_solar::month_day;
+use sunroom_solar::{days_in_year, month_day};
 use wasm_bindgen::convert::FromWasmAbi;
 use wasm_bindgen::prelude::*;
 use web_sys::{
@@ -295,6 +295,7 @@ pub fn init() {
     editor::init();
     catalogue::init();
     file::init();
+    models::init();
 
     if let Some(bar) = html_element("heat-bar") {
         let _ = bar.style().set_property("background", &heat::css_gradient());
@@ -304,6 +305,10 @@ pub fn init() {
 /// Shows the app's state in the panel. Fires no events, so it is safe while the app is borrowed.
 pub fn refresh(app: &App) {
     let focused = document().active_element();
+    // Before the values are written, so that day 366 is not cut off.
+    if let Some(day) = element("day") {
+        let _ = day.set_attribute("max", &days_in_year(app.scene.time.year).to_string());
+    }
     let all = BINDINGS.with_borrow(Vec::clone);
     for (id, get) in all {
         let Some(e) = element(&id) else { continue };
@@ -329,6 +334,7 @@ pub fn refresh(app: &App) {
     set_enabled("#undo", app.history.can_undo());
     set_enabled("#redo", app.history.can_redo());
     editor::refresh(app);
+    models::refresh(app);
     for (value, method) in [("rt", Method::RayTraced), ("sm", Method::ShadowMap)] {
         set_enabled(&format!("#shadow-mode option[value={value}]"), app.usable(method));
     }
@@ -349,6 +355,10 @@ pub fn refresh(app: &App) {
     set_text("gpu", &app.gfx.gpu_name);
     set_text("fps", &app.fps_text);
     set_text("notice", &app.notice);
+    if let Some(e) = element("notice") {
+        let error = !app.notice.is_empty() && app.notice == app.error_notice;
+        let _ = e.class_list().toggle_with_force("error", error);
+    }
 }
 
 /// Keeps the "N" over the compass's north mark.

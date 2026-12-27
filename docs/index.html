@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sunlight room planner</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css">
-  <script type="module" src="main.js"></script>
+  <link rel="stylesheet" href="style.css?v=5af209976e92">
+  <script type="module" src="main.js?v=5af209976e92"></script>
 </head>
 <body>
   <main id="stage">
@@ -107,6 +107,17 @@
         </div>
       </details>
 
+      <details class="group" id="models-group" open>
+        <summary>My models</summary>
+        <div class="row">
+          <button type="button" id="import-model">Import model&hellip;</button>
+        </div>
+        <p class="hint">GLB, glTF, OBJ or STL, with the files they refer to. They can also be dropped on the 3D view.</p>
+        <p class="hint" id="no-models">No models yet.</p>
+        <div id="models-panel"></div>
+        <input type="file" id="model-file" multiple accept=".glb,.gltf,.obj,.mtl,.stl,.bin,.png" hidden>
+      </details>
+
       <details class="group" id="objects-group" open>
         <summary>Objects</summary>
         <div class="row">
@@ -119,6 +130,23 @@
       <details class="group" id="selection-group" open hidden>
         <summary>Selected object</summary>
         <div id="selection-panel"></div>
+        <div id="model-options" hidden>
+          <div class="grid" id="model-choices">
+            <label>Up axis
+              <select id="model-up"><option value="y">Y</option><option value="z">Z</option></select>
+            </label>
+            <label>Units
+              <select id="model-unit">
+                <option value="auto">Auto</option>
+                <option value="m">Metres</option>
+                <option value="cm">Centimetres</option>
+                <option value="mm">Millimetres</option>
+                <option value="in">Inches</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint" id="model-info"></p>
+        </div>
       </details>
 
       <details class="group" id="file-group" open>
@@ -126,6 +154,9 @@
         <div class="row">
           <button type="button" id="export-room">Export room</button>
           <button type="button" id="import-room">Import room</button>
+        </div>
+        <div class="row">
+          <button type="button" id="export-bundle">Export with models</button>
         </div>
         <div class="row">
           <button type="button" id="reset-room">Reset room</button>
