@@ -412,6 +412,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sunroom-packer"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "png",
+ "serde_json",
+ "sunroom-catalog",
+ "sunroom-import",
+ "sunroom-scene",
+]
+
+[[package]]
 name = "sunroom-scene"
 version = "0.1.0"
 dependencies = [

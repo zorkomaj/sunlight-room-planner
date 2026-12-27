@@ -1,0 +1,12 @@
+[package]
+name = "sunroom-packer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+glam = "0.34.4"
+serde_json = "1.0.157"
+sunroom-import = { version = "0.1.0", path = "../import" }
+sunroom-scene = { version = "0.1.0", path = "../scene" }
+png = "0.18.1"
+sunroom-catalog = { version = "0.1.0", path = "../catalog" }

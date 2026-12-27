@@ -2,12 +2,14 @@
 //!
 //! Triangle colours are display-ready sRGB (never linearised).
 
+pub mod baked;
 mod gltf_file;
 mod obj;
 mod stl;
 #[cfg(test)]
 mod tests;
 
+pub use baked::{decode_mesh, encode_mesh};
 use glam::{DVec3, Vec3};
 use sunroom_scene::{Mesh, TAG_OBJECT};
 
