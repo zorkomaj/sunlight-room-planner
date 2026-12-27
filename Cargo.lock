@@ -455,6 +455,8 @@ dependencies = [
  "glam",
  "glow",
  "js-sys",
+ "serde",
+ "serde_json",
  "sunroom-catalog",
  "sunroom-import",
  "sunroom-scene",

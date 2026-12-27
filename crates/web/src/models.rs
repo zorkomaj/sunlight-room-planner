@@ -4,6 +4,7 @@
 //! Everything slow is asynchronous: take data out of the app, await, then enter it again.
 
 use crate::app::{App, Change, mesh_key};
+use crate::catalogue;
 use crate::storage::{self, Record};
 use crate::{ui, window, with_app};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -87,12 +88,14 @@ fn model_key(object: &Object) -> Option<&str> {
     }
 }
 
-/// Triangles of these meshes (see [`mesh_key`]); models not loaded count nothing.
+/// Triangles of these meshes (see [`mesh_key`]); imported models not loaded count nothing.
 fn mesh_triangles(app: &App, keys: &BTreeSet<String>) -> usize {
     keys.iter()
         .map(|key| {
             if let Some(name) = key.strip_prefix("preset:") {
                 sunroom_catalog::preset_mesh(name).map_or(0, |m| m.indices.len() / 3)
+            } else if key.starts_with("pack:") {
+                app.packs.model(key).map_or(0, |m| m.triangles)
             } else {
                 let mesh = key.strip_prefix("model:").and_then(|k| app.library.meshes.get(k));
                 mesh.map_or(0, |m| m.indices.len() / 3)
@@ -123,8 +126,13 @@ pub fn not_stored(name: &str) -> String {
 }
 
 /// Whether the model may be shown in the room without going over the limit.
-fn within_budget(app: &App, key: &str, triangles: usize) -> bool {
-    let shown = app.library.meshes.contains_key(key) && app.scene.objects.iter().any(|o| model_key(o) == Some(key));
+pub fn within_budget(app: &App, key: &str, triangles: usize) -> bool {
+    // `key` is that of an imported model, or the mesh key of a pack model.
+    let shown = if key.starts_with("pack:") {
+        app.scene.objects.iter().any(|o| mesh_key(&o.kind) == key)
+    } else {
+        app.library.meshes.contains_key(key) && app.scene.objects.iter().any(|o| model_key(o) == Some(key))
+    };
     shown || triangles_in_use(app) + triangles <= TRIANGLE_BUDGET
 }
 
@@ -161,11 +169,7 @@ async fn progress(text: String) {
 /// Puts a loaded model into the room as one undoable step. False when the room is full.
 fn add_object(app: &mut App, key: &str) -> bool {
     let (Some(entry), Some(section)) = (app.library.entry(key), app.scene.sections.first()) else { return false };
-    let mut pos = [section.x + section.w / 2.0, 0.0, section.z + section.d / 2.0];
-    while app.scene.objects.iter().any(|o| (o.pos[0] - pos[0]).abs() < 0.01 && (o.pos[2] - pos[2]).abs() < 0.01) {
-        pos[0] += 0.25;
-        pos[2] += 0.25;
-    }
+    let pos = catalogue::free_place(app, section, 0.0);
     let object = Object {
         name: entry.name.clone(),
         kind: ObjectKind::Model { key: key.into() },

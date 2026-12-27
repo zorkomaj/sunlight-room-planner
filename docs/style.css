@@ -172,12 +172,29 @@ button.small { flex: 0 0 auto; min-height: 24px; padding: 1px 8px; font-size: 12
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start;
   gap: 6px;
-  max-height: 280px;
+  max-height: 420px;
   overflow-y: auto;
   padding: 2px;
 }
-#catalogue-list button { font-size: 12px; line-height: 1.25; text-align: left; }
+#catalogue-list button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 4px;
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: center;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+}
+#catalogue-list i { flex: 0 0 auto; }
 #catalogue-list small { display: block; font-size: 10px; color: var(--dim); }
+#catalogue-list em { font-size: 9px; font-style: normal; color: var(--dim); }
+#catalogue-search { width: 100%; margin-bottom: 4px; }
+#catalogue-panel .row select { flex: 1; }
+#catalogue-more { width: 100%; margin-top: 6px; }
+#catalogue-panel a { color: inherit; }
 
 #objects-panel { max-height: 220px; overflow-y: auto; padding: 2px; }
 .object { display: flex; gap: 4px; margin: 3px 0; }

@@ -40,30 +40,43 @@ pub fn write(dir: &Path, id: &str, models: &[(Mesh, &str, [f32; 3])]) -> Result<
     Ok(())
 }
 
-/// Draws one model, fitted to the cell at (left, top), seen from above its +X +Z corner.
-/// Back faces are culled, so inside-out models show as such.
+/// Draws one model, fitted to the cell at (left, top).
 fn draw(image: &mut [[u8; 3]], left: usize, top: usize, mesh: &Mesh, size: Vec3) {
+    let side = CELL - TEXT;
+    let picture = rasterise(mesh, size, side, (side - 12) as f32);
+    for (i, c) in picture.iter().enumerate() {
+        if let Some(c) = c {
+            image[(top + i / side) * WIDTH + left + (CELL - side) / 2 + i % side] = *c;
+        }
+    }
+}
+
+/// A square picture `side` pixels wide of one model, its larger extent `room` pixels, flat
+/// shaded and seen from above its +X +Z corner (front right). None is background.
+pub fn rasterise(mesh: &Mesh, size: Vec3, side: usize, room: f32) -> Vec<Option<[u8; 3]>> {
     let view = Mat3::from_rotation_x(30f32.to_radians()) * Mat3::from_rotation_y((-35f32).to_radians());
     let points: Vec<Vec3> = mesh.positions.iter().map(|&p| view * (p * size)).collect();
+    let points: Vec<Vec3> = mesh.indices.iter().map(|&i| points[i as usize]).collect();
     let (lo, hi) = points
         .iter()
         .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
-    let room = (CELL - TEXT - 12) as f32;
     let scale = room / (hi - lo).truncate().max_element().max(1e-6);
     let middle = (lo + hi) / 2.0;
-    let centre = (left as f32 + CELL as f32 / 2.0, top as f32 + (CELL - TEXT) as f32 / 2.0);
+    let centre = side as f32 / 2.0;
     let light = Vec3::new(0.3, 0.8, 0.55).normalize();
-    let mut depth = vec![f32::MIN; CELL * CELL];
+    let mut depth = vec![f32::MIN; side * side];
+    let mut image = vec![None; side * side];
     for (i, tri) in points.as_chunks::<3>().0.iter().enumerate() {
-        let normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
-        if normal.z <= 0.0 {
-            continue;
+        let mut normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
+        // Both sides show, as in the app.
+        if normal.z < 0.0 {
+            normal = -normal;
         }
         let shade = 0.45 + 0.6 * normal.dot(light).max(0.0);
         let color = mesh.tri_colors[i].map(|c| (c * shade * 255.0).min(255.0) as u8);
         let [a, b, c] = tri.map(|p| {
             let p = p - middle;
-            Vec3::new(centre.0 + p.x * scale, centre.1 - p.y * scale, p.z)
+            Vec3::new(centre + p.x * scale, centre - p.y * scale, p.z)
         });
         let edge = |p: Vec3, q: Vec3, x: f32, y: f32| (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
         let area = edge(a, b, c.x, c.y);
@@ -71,22 +84,23 @@ fn draw(image: &mut [[u8; 3]], left: usize, top: usize, mesh: &Mesh, size: Vec3)
             continue;
         }
         let (min, max) = (a.min(b).min(c), a.max(b).max(c));
-        for y in min.y.max(top as f32) as usize..=(max.y as usize).min(top + CELL - 1) {
-            for x in min.x.max(left as f32) as usize..=(max.x as usize).min(left + CELL - 1) {
+        for y in min.y.max(0.0) as usize..=(max.y as usize).min(side - 1) {
+            for x in min.x.max(0.0) as usize..=(max.x as usize).min(side - 1) {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let w = [edge(b, c, px, py) / area, edge(c, a, px, py) / area, edge(a, b, px, py) / area];
                 if w.iter().any(|&v| v < -1e-4) {
                     continue;
                 }
                 let z = w[0] * a.z + w[1] * b.z + w[2] * c.z;
-                let at = (y - top) * CELL + x - left;
+                let at = y * side + x;
                 if z > depth[at] {
                     depth[at] = z;
-                    image[y * WIDTH + x] = color;
+                    image[at] = Some(color);
                 }
             }
         }
     }
+    image
 }
 
 /// 5 x 7 glyphs, one byte per row, for what labels and sizes use.

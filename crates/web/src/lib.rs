@@ -14,6 +14,7 @@ mod input;
 mod labels;
 mod models;
 mod overlay;
+mod packs;
 mod storage;
 mod store;
 mod sun;

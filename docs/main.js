@@ -1,7 +1,7 @@
-import init from './pkg/sunroom_web.js?v=cf376425d9fe';
+import init from './pkg/sunroom_web.js?v=9b3440613df9';
 
 // build.ps1 writes the hash of the build after each ?v=.
-const wasm = new URL('./pkg/sunroom_web_bg.wasm?v=cf376425d9fe', import.meta.url);
+const wasm = new URL('./pkg/sunroom_web_bg.wasm?v=9b3440613df9', import.meta.url);
 
 function fail(error) {
   console.error('sunroom: failed to load', error);

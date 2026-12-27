@@ -77,3 +77,21 @@ pub fn category(name: &str) -> &'static str {
     // Only names that the app knows are handed out.
     sunroom_catalog::CATEGORIES.iter().find(|c| **c == wanted).copied().unwrap_or("Decor")
 }
+
+/// Where an item hangs, judged by its label, or None for things that stand on something.
+pub fn mount(label: &str, height: f32) -> Option<&'static str> {
+    let label = label.to_ascii_lowercase();
+    let has = |key: &str| label.contains(key);
+    // The last three hang from a cord or sit on the ceiling, which their names do not say.
+    if has("ceiling") || has("chandelier") || has("pendant") || has("cube light") || has("icosahedron light")
+        || label == "small light"
+    {
+        return Some("ceiling");
+    }
+    // Low shelves hang; tall ones and bookshelves stand.
+    let wall_shelf = has("shelf") && !has("bookshelf") && height < 0.8;
+    let hung_picture = has("picture frame") && !has("standing");
+    let wall = has("wall lamp") || has("mirror") || has("painting") || has("range hood") || has("cabinet upper")
+        || label == "towel" || has("towel rail") || label == "toilet paper" || label == "coat rack" || (has("clock") && !has("alarm"));
+    (wall || wall_shelf || hung_picture).then_some("wall")
+}

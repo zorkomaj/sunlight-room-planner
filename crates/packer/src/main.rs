@@ -5,6 +5,7 @@
 mod labels;
 mod packs;
 mod sheet;
+mod thumbs;
 
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
@@ -64,10 +65,14 @@ fn run() -> Result<usize, Box<dyn Error>> {
         for m in &models {
             // Rounded to millimetres so the JSON stays short.
             let size = m.size.map(|v| (f64::from(v) * 1000.0).round() / 1000.0);
-            entries.push(json!({
+            let mut entry = json!({
                 "name": m.name, "label": m.label, "category": m.category, "size": size,
                 "offset": data.len(), "length": m.baked.len(), "triangles": m.triangles,
-            }));
+            });
+            if let Some(mount) = labels::mount(&m.label, m.size[1]) {
+                entry["mount"] = mount.into();
+            }
+            entries.push(entry);
             data.extend_from_slice(&m.baked);
             *categories.entry(m.category).or_default() += 1;
         }
@@ -76,24 +81,31 @@ fn run() -> Result<usize, Box<dyn Error>> {
         let triangles: usize = models.iter().map(|m| m.triangles).sum();
         println!("{}: {} models, {triangles} triangles, {} bytes", pack.id, models.len(), data.len());
         total += data.len();
+        // Drawn from the written bytes, as the app will read them.
+        let data = fs::read(out.join(&file))?;
+        let mut offset = 0;
+        let mut meshes = Vec::new();
+        for m in &models {
+            meshes.push((decode_mesh(&data[offset..offset + m.baked.len()])?, m.size));
+            offset += m.baked.len();
+        }
         index.push(json!({
             "id": pack.id, "title": pack.title, "author": pack.author, "license": "CC0 1.0",
-            "url": pack.url, "file": file, "models": entries,
+            "url": pack.url, "file": file, "hash": content_hash(&data),
+            "thumbs": thumbs::write(&out, pack.id, &meshes)?, "models": entries,
         }));
         if let Some(dir) = &sheets {
-            // Drawn from the written bytes, as the app will read them.
-            let data = fs::read(out.join(format!("{}.bin", pack.id)))?;
-            let mut offset = 0;
-            let mut meshes = Vec::new();
-            for m in &models {
-                let mesh = decode_mesh(&data[offset..offset + m.baked.len()])?;
-                meshes.push((mesh, m.label.as_str(), m.size));
-                offset += m.baked.len();
-            }
-            sheet::write(dir, pack.id, &meshes)?;
+            let labelled: Vec<_> =
+                meshes.into_iter().zip(&models).map(|((mesh, size), m)| (mesh, m.label.as_str(), size)).collect();
+            sheet::write(dir, pack.id, &labelled)?;
         }
     }
-    let json = serde_json::to_string(&json!({ "version": 1, "packs": index }))?;
+    let presets: Vec<_> = sunroom_catalog::presets()
+        .iter()
+        .map(|p| Ok((sunroom_catalog::preset_mesh(p.name).ok_or("a preset has no mesh")?, p.size)))
+        .collect::<Result<_, &str>>()?;
+    let presets = json!({ "thumbs": thumbs::write(&out, "presets", &presets)? });
+    let json = serde_json::to_string(&json!({ "version": 1, "presets": presets, "packs": index }))?;
     fs::write(out.join("index.json"), &json)?;
     for c in sunroom_catalog::CATEGORIES {
         if let Some(n) = categories.get(c) {
@@ -140,6 +152,11 @@ fn convert(pack: &Pack, root: &Path) -> Result<(Vec<Model>, usize), Box<dyn Erro
         if pack.linear_colors {
             for c in &mut imported.mesh.tri_colors {
                 *c = c.map(to_srgb);
+            }
+        }
+        if pack.turned {
+            for p in &mut imported.mesh.positions {
+                (p.x, p.z) = (-p.x, -p.z);
             }
         }
         let baked = encode_mesh(&imported.mesh);
@@ -197,6 +214,13 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// FNV-1a of a written file; the app adds it to the address so that a cached copy from another
+/// build is not used.
+fn content_hash(bytes: &[u8]) -> String {
+    let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{h:016x}")
 }
 
 fn to_srgb(v: f32) -> f32 {

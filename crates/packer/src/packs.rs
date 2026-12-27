@@ -18,6 +18,8 @@ pub struct Pack {
     pub exclude: &'static [(&'static str, &'static str)],
     /// The MTL colours are linear and need converting to sRGB.
     pub linear_colors: bool,
+    /// The models face -Z and are turned half way round, to face +Z like everything else.
+    pub turned: bool,
     pub heads: &'static [&'static str],
     pub drop_prefix: &'static [&'static str],
     pub renames: &'static [(&'static str, &'static str)],
@@ -63,6 +65,7 @@ pub const PACKS: &[Pack] = &[
             ("stairs", "stairs"),
         ],
         linear_colors: false,
+        turned: true,
         heads: &["bed", "bookcase", "cabinet", "chair", "lamp", "pillow", "plant", "rug", "stool", "table"],
         drop_prefix: &[],
         renames: &[
@@ -129,6 +132,7 @@ pub const PACKS: &[Pack] = &[
             ("Plate_", "tableware"),
         ],
         linear_colors: true,
+        turned: false,
         heads: &["bed", "carpet", "couch", "curtains", "light", "shelf", "table", "trashcan"],
         drop_prefix: &["bathroom"],
         renames: &[
@@ -168,6 +172,7 @@ pub const PACKS: &[Pack] = &[
         ],
         exclude: &[],
         linear_colors: false,
+        turned: false,
         heads: &["bed", "book", "cabinet", "cactus", "chair", "lamp", "pictureframe", "pillow", "rug", "shelf", "table"],
         drop_prefix: &[],
         renames: &[

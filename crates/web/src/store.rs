@@ -56,7 +56,7 @@ pub fn save(scene: &Scene) -> bool {
 }
 
 /// Test hooks: `?t=600&day=172&mode=rt&heat=1&sun=0&yaw=30&pitch=35&fresh=1&demo=l&select=0`, and
-/// `selsection=0` or `selwindow=0`.
+/// `selsection=0` or `selwindow=0`; `addpack=<pack>/<name>,...` adds pack models.
 #[derive(Default)]
 pub struct Hooks {
     /// Any hook given: such a visit never writes to the saved scene.
@@ -69,6 +69,8 @@ pub struct Hooks {
     /// Index of the section or window to select.
     pub sel_section: Option<usize>,
     pub sel_window: Option<usize>,
+    /// Pack models to add, as `<pack>/<name>`.
+    pub add_pack: Vec<String>,
     demo: bool,
     minutes: Option<f64>,
     day: Option<u32>,
@@ -88,7 +90,7 @@ impl Hooks {
             Some("sm") => Some(ShadowMode::ShadowMap),
             _ => None,
         };
-        let known = ["t", "day", "mode", "heat", "sun", "yaw", "pitch", "fresh", "demo", "select", "selsection", "selwindow"];
+        let known = ["t", "day", "mode", "heat", "sun", "yaw", "pitch", "fresh", "demo", "select", "selsection", "selwindow", "addpack"];
         Hooks {
             any: known.iter().any(|key| query.has(key)),
             fresh: flag("fresh") == Some(true),
@@ -97,6 +99,7 @@ impl Hooks {
             select: number("select").map(|v| v as usize),
             sel_section: number("selsection").map(|v| v as usize),
             sel_window: number("selwindow").map(|v| v as usize),
+            add_pack: query.get("addpack").map_or(Vec::new(), |list| list.split(',').map(String::from).collect()),
             demo: query.get("demo").as_deref() == Some("l"),
             minutes: number("t"),
             day: number("day").map(|v| v as u32),

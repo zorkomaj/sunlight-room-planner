@@ -34,6 +34,22 @@ the repository go to Settings > Pages > Deploy from a branch and choose `main` a
   does not appear on the hosted page. Use Export and Import to move it.
 - The app makes no network requests beyond its own files.
 
+## Furniture catalogue
+
+Besides the built-in shapes, the catalogue has models from three CC0 packs: Kenney's Furniture Kit,
+Quaternius' Ultimate House Interior Pack and Kay Lousberg's Furniture Bits (see
+[CREDITS](docs/models/CREDITS.txt)). The converted meshes, the preview pictures and their index are
+in `docs/models`. A saved room only names the pack and the model.
+
+To build that folder again, download the three zips from the addresses in the credits, extract them
+to `packs-src/extracted/kenney`, `.../quaternius` and `.../kaykit`, and run
+
+```
+cargo run -p sunroom-packer --release -- packs-src/extracted docs/models
+```
+
+With `--sheet <folder>` it also writes large labelled contact sheets for checking by eye.
+
 ## Controls
 
 - Drag: orbit. Right-drag or Shift+drag: pan. Wheel: zoom. Double-click: frame the room.

@@ -62,6 +62,8 @@ pub enum ObjectKind {
     Box,
     Preset { name: String },
     Model { key: String },
+    /// A model of one of the furniture packs bundled with the app.
+    Pack { pack: String, name: String },
 }
 
 /// `pos` = centre of the footprint, y = bottom. `size` = full extents. Rotation about +Y.

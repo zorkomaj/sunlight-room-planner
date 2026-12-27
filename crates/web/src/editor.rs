@@ -4,7 +4,7 @@
 //! existing controls. A row carries `data-id`, a control `data-field` and a button `data-act`.
 //! The HTML holds no text from the room: names are written into the controls afterwards.
 
-use crate::app::{App, Change, RoomSel};
+use crate::app::{mesh_key, App, Change, RoomSel};
 use crate::{ui, with_app};
 use sunroom_scene::{Object, ObjectKind, Scene, Side};
 use web_sys::{Element, Event};
@@ -339,6 +339,9 @@ fn act(app: &mut App, id: u32, name: &str) -> Option<u32> {
                         }
                         ObjectKind::Model { key } => {
                             o.size = app.library.entry(key).and_then(|e| e.size).unwrap_or(o.size);
+                        }
+                        ObjectKind::Pack { .. } => {
+                            o.size = app.packs.model(&mesh_key(&o.kind)).map_or(o.size, |m| m.size);
                         }
                     },
                 }

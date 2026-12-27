@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sunlight room planner</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=cf376425d9fe">
-  <script type="module" src="main.js?v=cf376425d9fe"></script>
+  <link rel="stylesheet" href="style.css?v=9b3440613df9">
+  <script type="module" src="main.js?v=9b3440613df9"></script>
 </head>
 <body>
   <main id="stage">
@@ -99,12 +99,16 @@
       <details class="group" id="catalogue-group" open>
         <summary>Catalogue</summary>
         <div id="catalogue-panel">
+          <input type="search" id="catalogue-search" placeholder="Search" aria-label="Search the catalogue">
           <div class="row">
-            <input type="search" id="catalogue-search" placeholder="Search" aria-label="Search the catalogue">
+            <select id="catalogue-source" aria-label="Source"></select>
             <select id="catalogue-category" aria-label="Category"></select>
           </div>
+          <p class="hint" id="catalogue-count" role="status"></p>
           <div id="catalogue-list"></div>
+          <button type="button" id="catalogue-more" hidden>Show more</button>
           <p class="hint" id="catalogue-empty" hidden>Nothing matches.</p>
+          <p class="hint"><a href="models/CREDITS.txt" target="_blank" rel="noopener">Models: Kenney, Quaternius, Kay Lousberg (CC0)</a></p>
         </div>
       </details>
 

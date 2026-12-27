@@ -4,7 +4,7 @@ The bundled furniture models come from the three packs below, all released under
 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). Obtained 2026-12-27.
 
 Changes made: converted to a compact mesh format with one colour per triangle,
-rescaled to metric sizes, a subset of models included.
+rescaled to metric sizes and turned to face one way, a subset of models included.
 
 ## Furniture Kit (2.0)
 

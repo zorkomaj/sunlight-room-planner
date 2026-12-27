@@ -8,6 +8,7 @@ use crate::models::Library;
 use crate::gesture::Drag;
 use crate::{handles, labels};
 use crate::overlay::Overlay;
+use crate::packs::{self, Packs};
 use crate::store::{self, Hooks};
 use crate::sun::Sun;
 use crate::{now, ui};
@@ -19,6 +20,7 @@ use sunroom_scene::{
 };
 use sunroom_solar::days_in_year;
 use sunroom_trace::{Blas, GpuScene, Instance, Tlas, pack};
+use wasm_bindgen_futures::spawn_local;
 
 const SAVE_DELAY_MS: f64 = 500.0;
 /// Main thread time aimed for per frame, and the heat map's share of it: what is left over,
@@ -77,6 +79,7 @@ pub fn mesh_key(kind: &ObjectKind) -> String {
         ObjectKind::Box => "box".into(),
         ObjectKind::Preset { name } => format!("preset:{name}"),
         ObjectKind::Model { key } => format!("model:{key}"),
+        ObjectKind::Pack { pack, name } => format!("pack:{pack}/{name}"),
     }
 }
 
@@ -125,6 +128,7 @@ pub struct App {
     /// The notice is shown as an error while it equals this.
     pub error_notice: String,
     pub library: Library,
+    pub packs: Packs,
     pub heat: HeatRunner,
     pub gfx: Gfx,
     /// The graphics context is gone; nothing can be drawn.
@@ -157,7 +161,7 @@ pub struct App {
 impl App {
     pub fn new() -> Result<App, String> {
         let canvas = ui::canvas().ok_or("the page has no #view canvas")?;
-        let hooks = Hooks::from_address();
+        let mut hooks = Hooks::from_address();
         let (saved, load_failure) = if hooks.fresh { (None, None) } else { store::load() };
         let mut scene = hooks.demo_room().or(saved).unwrap_or_else(Scene::default_room);
         hooks.apply(&mut scene);
@@ -190,6 +194,7 @@ impl App {
             notice: String::new(),
             error_notice: String::new(),
             library: Library::default(),
+            packs: Packs::default(),
             heat: HeatRunner::new(),
             gfx,
             lost: false,
@@ -228,6 +233,8 @@ impl App {
         app.camera.yaw = hooks.yaw_deg.map_or(app.camera.yaw, f32::to_radians);
         app.camera.pitch = hooks.pitch_deg.map_or(app.camera.pitch, f32::to_radians);
         app.frame_room();
+        // Read once the app is in place.
+        spawn_local(packs::init(std::mem::take(&mut hooks.add_pack)));
         Ok(app)
     }
 
@@ -435,8 +442,11 @@ impl App {
         self.heat.invalidate(now());
     }
 
-    /// The mesh for a key: a preset, or an imported model that has been loaded.
+    /// The mesh for a key: a preset, or a pack or imported model that has been loaded.
     fn source_mesh(&self, key: &str) -> Option<Mesh> {
+        if key.starts_with("pack:") {
+            return self.packs.mesh(key);
+        }
         match key.strip_prefix("model:") {
             Some(model) => self.library.meshes.get(model).cloned(),
             None => sunroom_catalog::preset_mesh(key.strip_prefix("preset:")?),
@@ -474,6 +484,12 @@ impl App {
                 if let Err(e) = self.register_mesh(&key, &mesh) {
                     self.notice = format!("Could not load {key}: {e}");
                 }
+            } else if key.starts_with("pack:")
+                && let Some(notice) = self.packs.want(&key)
+            {
+                self.error_notice = notice.into();
+                self.notice = notice.into();
+                self.ui_dirty = true;
             }
         }
     }
