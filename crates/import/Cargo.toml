@@ -1,0 +1,13 @@
+[package]
+name = "sunroom-import"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+glam = "0.34.4"
+gltf = { version = "1.4.1", default-features = false, features = ["allow_empty_texture"] }
+png = "0.18.1"
+stl_io = "0.11.1"
+sunroom-scene = { version = "0.1.0", path = "../scene" }
+tobj = { version = "4.0.5", default-features = false }
