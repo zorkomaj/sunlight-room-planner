@@ -22,6 +22,8 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
 
 /// Largest texture that is decoded, in pixels.
 const MAX_TEXELS: u64 = 4096 * 4096;
+/// Decoded texture bytes allowed per import.
+const MAX_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
 
 struct Texture {
     width: usize,
@@ -31,7 +33,9 @@ struct Texture {
 }
 
 impl Texture {
-    fn decode(bytes: &[u8]) -> Option<Self> {
+    /// Decodes a PNG, charging its size to `budget`. An image that does not fit
+    /// empties the budget, so nothing further is decoded.
+    fn decode(bytes: &[u8], budget: &mut usize) -> Option<Self> {
         let mut decoder = png::Decoder::new(Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder.read_info().ok()?;
@@ -39,7 +43,13 @@ impl Texture {
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_TEXELS {
             return None;
         }
-        let mut data = vec![0; reader.output_buffer_size()?];
+        let len = reader.output_buffer_size()?;
+        let Some(left) = budget.checked_sub(len) else {
+            *budget = 0;
+            return None;
+        };
+        *budget = left;
+        let mut data = vec![0; len];
         let info = reader.next_frame(&mut data).ok()?;
         let channels = info.color_type.samples();
         Some(Self { width: w as usize, height: h as usize, channels, data })
@@ -96,6 +106,95 @@ fn resolve_uri<'a>(uri: &str, extras: &Extras<'a>) -> Result<Cow<'a, [u8]>, Stri
     }
 }
 
+/// Rejects out-of-range references and cyclic node hierarchies. The `gltf` validator
+/// indexes some arrays before checking them, which would panic.
+fn check_indices(root: &gltf::json::Root) -> Result<(), String> {
+    fn index<T>(i: Option<gltf::json::Index<T>>, len: usize) -> Result<(), String> {
+        match i {
+            Some(i) if i.value() >= len => {
+                Err("The glTF file refers to data that does not exist".into())
+            }
+            _ => Ok(()),
+        }
+    }
+    let accessors = root.accessors.len();
+    let views = root.buffer_views.len();
+    for p in root.meshes.iter().flat_map(|m| &m.primitives) {
+        for &a in p.attributes.values() {
+            index(Some(a), accessors)?;
+        }
+        index(p.indices, accessors)?;
+        index(p.material, root.materials.len())?;
+        for t in p.targets.iter().flatten() {
+            for a in [t.positions, t.normals, t.tangents] {
+                index(a, accessors)?;
+            }
+        }
+    }
+    for a in &root.accessors {
+        index(a.buffer_view, views)?;
+        if let Some(sparse) = &a.sparse {
+            index(Some(sparse.indices.buffer_view), views)?;
+            index(Some(sparse.values.buffer_view), views)?;
+        }
+    }
+    for view in &root.buffer_views {
+        index(Some(view.buffer), root.buffers.len())?;
+    }
+    for material in &root.materials {
+        let pbr = &material.pbr_metallic_roughness;
+        for i in [
+            pbr.base_color_texture.as_ref().map(|t| t.index),
+            pbr.metallic_roughness_texture.as_ref().map(|t| t.index),
+            material.normal_texture.as_ref().map(|t| t.index),
+            material.occlusion_texture.as_ref().map(|t| t.index),
+            material.emissive_texture.as_ref().map(|t| t.index),
+        ] {
+            index(i, root.textures.len())?;
+        }
+    }
+    for texture in &root.textures {
+        // `u32::MAX` stands for a texture without a source.
+        if texture.source.value() != u32::MAX as usize {
+            index(Some(texture.source), root.images.len())?;
+        }
+    }
+    for image in &root.images {
+        index(image.buffer_view, views)?;
+    }
+    index(root.scene, root.scenes.len())?;
+    for &n in root.scenes.iter().flat_map(|s| &s.nodes) {
+        index(Some(n), root.nodes.len())?;
+    }
+    for node in &root.nodes {
+        index(node.mesh, root.meshes.len())?;
+        for &child in node.children.iter().flatten() {
+            index(Some(child), root.nodes.len())?;
+        }
+    }
+
+    // Depth-first without recursion: meeting a node still on the path is a loop.
+    const NEW: u8 = 0;
+    const OPEN: u8 = 1;
+    const DONE: u8 = 2;
+    let mut state = vec![NEW; root.nodes.len()];
+    for start in 0..root.nodes.len() {
+        let mut stack = vec![(start, false)];
+        while let Some((n, leaving)) = stack.pop() {
+            if leaving {
+                state[n] = DONE;
+            } else if state[n] == OPEN {
+                return Err("The glTF file's node hierarchy contains a loop".into());
+            } else if state[n] == NEW {
+                state[n] = OPEN;
+                stack.push((n, true));
+                stack.extend(root.nodes[n].children.iter().flatten().map(|c| (c.value(), false)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Parses and validates, turning unsupported required extensions into messages.
 fn parse(bytes: &[u8], soup: &mut Soup) -> Result<gltf::Gltf, String> {
     let fail = |e: gltf::Error| {
@@ -129,6 +228,7 @@ fn parse(bytes: &[u8], soup: &mut Soup) -> Result<gltf::Gltf, String> {
     if root.extensions_used.iter().any(|n| n == "KHR_texture_transform") {
         soup.warn("Texture transforms are ignored: some colours may be wrong");
     }
+    check_indices(&root)?;
     let document = gltf::Document::from_json(root).map_err(fail)?;
     Ok(gltf::Gltf { document, blob })
 }
@@ -215,11 +315,14 @@ struct Loader<'a, 'e> {
     extras: &'a Extras<'e>,
     /// Decoded textures by image index; `None` if unusable.
     textures: HashMap<usize, Option<Texture>>,
+    /// Decoded texture bytes still allowed.
+    texture_budget: usize,
 }
 
 impl Loader<'_, '_> {
     fn texture(&mut self, image: gltf::Image, soup: &mut Soup) -> Option<&Texture> {
         let (buffers, extras) = (&self.buffers, self.extras);
+        let budget = &mut self.texture_budget;
         self.textures
             .entry(image.index())
             .or_insert_with(|| {
@@ -231,8 +334,10 @@ impl Loader<'_, '_> {
                         .map(Cow::Borrowed),
                     gltf::image::Source::Uri { uri, .. } => resolve_uri(uri, extras).ok(),
                 };
-                let texture = bytes.and_then(|b| Texture::decode(&b));
-                if texture.is_none() {
+                let texture = bytes.and_then(|b| Texture::decode(&b, budget));
+                if texture.is_none() && *budget == 0 {
+                    soup.warn("Textures are too large in total: plain material colours used for some");
+                } else if texture.is_none() {
                     soup.warn("Some textures are missing or not PNG: plain material colours used");
                 }
                 texture
@@ -345,7 +450,7 @@ pub(crate) fn load(bytes: &[u8], extras: &Extras, soup: &mut Soup) -> Result<(),
         }
         buffers.push(data);
     }
-    let mut loader = Loader { buffers, extras, textures: HashMap::new() };
+    let mut loader = Loader { buffers, extras, textures: HashMap::new(), texture_budget: MAX_TEXTURE_BYTES };
 
     let roots: Vec<gltf::Node> = match gltf.default_scene().or_else(|| gltf.scenes().next()) {
         Some(scene) => scene.nodes().collect(),

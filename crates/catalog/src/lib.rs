@@ -219,14 +219,48 @@ mod tests {
         }
     }
 
+    /// Connected component of every triangle: triangles sharing a corner position are joined.
+    fn components(mesh: &Mesh) -> Vec<usize> {
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let mut parent: Vec<usize> = (0..mesh.indices.len() / 3).collect();
+        let mut seen: Vec<(Vec3, usize)> = Vec::new();
+        for (t, tri) in mesh.indices.chunks(3).enumerate() {
+            for &i in tri {
+                let p = mesh.positions[i as usize];
+                match seen.iter().find(|(q, _)| q.distance(p) <= 1e-5) {
+                    Some(&(_, other)) => {
+                        let (a, b) = (root(&mut parent, t), root(&mut parent, other));
+                        parent[a] = b;
+                    }
+                    None => seen.push((p, t)),
+                }
+            }
+        }
+        (0..parent.len()).map(|t| root(&mut parent, t)).collect()
+    }
+
     #[test]
     fn winding_faces_outward() {
+        let mut inverted = Vec::new();
         for info in presets() {
             let mesh = preset_mesh(info.name).expect(info.name);
             let at = |i: u32| mesh.positions[i as usize];
-            let volume: f32 =
-                mesh.indices.chunks(3).map(|t| at(t[0]).dot(at(t[1]).cross(at(t[2]))) / 6.0).sum();
-            assert!(volume > 0.0, "{}: {volume}", info.name);
+            let mut volumes = std::collections::HashMap::new();
+            for (t, c) in mesh.indices.chunks(3).zip(components(&mesh)) {
+                // Measured from a corner of the component, so open parts do not depend on the origin.
+                let (o, sum) = volumes.entry(c).or_insert((at(t[0]), 0.0));
+                *sum += (at(t[0]) - *o).dot((at(t[1]) - *o).cross(at(t[2]) - *o)) / 6.0;
+            }
+            if volumes.values().any(|&(_, v)| v < -1e-7) {
+                inverted.push(info.name);
+            }
         }
+        assert!(inverted.is_empty(), "inside-out parts in {inverted:?}");
     }
 }

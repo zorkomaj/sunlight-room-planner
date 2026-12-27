@@ -41,7 +41,13 @@ impl M {
 
     /// Solid between a bottom rectangle and a top rectangle, each [x0, x1, z0, z1].
     pub fn slant(&mut self, lo: [f32; 4], y0: f32, hi: [f32; 4], y1: f32, color: Color) {
-        let ring = |r: [f32; 4], y| [vec3(r[0], y, r[2]), vec3(r[1], y, r[2]), vec3(r[1], y, r[3]), vec3(r[0], y, r[3])];
+        // Reversed ranges would turn the solid inside out, so every axis is ordered here.
+        let ring = |r: [f32; 4], y| {
+            let (x0, x1) = (r[0].min(r[1]), r[0].max(r[1]));
+            let (z0, z1) = (r[2].min(r[3]), r[2].max(r[3]));
+            [vec3(x0, y, z0), vec3(x1, y, z0), vec3(x1, y, z1), vec3(x0, y, z1)]
+        };
+        let ((lo, y0), (hi, y1)) = if y0 > y1 { ((hi, y1), (lo, y0)) } else { ((lo, y0), (hi, y1)) };
         let (a, b) = (ring(lo, y0), ring(hi, y1));
         self.hexa([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]], color);
     }
@@ -49,6 +55,7 @@ impl M {
     /// Box of size w x d centred on (cx, cz), turned `deg` about Y.
     pub fn turned(&mut self, [cx, cz]: [f32; 2], y: [f32; 2], [w, d]: [f32; 2], deg: f32, color: Color) {
         let (s, c) = deg.to_radians().sin_cos();
+        let (y, w, d) = ([y[0].min(y[1]), y[0].max(y[1])], w.abs(), d.abs());
         let at = |x: f32, z: f32, y: f32| vec3(cx + x * c + z * s, y, cz - x * s + z * c);
         let (x, z) = (w / 2.0, d / 2.0);
         let corners = [(-x, -z), (x, -z), (x, z), (-x, z)];
@@ -61,6 +68,7 @@ impl M {
 
     /// Convex outline of (z, y) points extruded across x.
     pub fn extrude_x(&mut self, x: [f32; 2], outline: &[(f32, f32)], color: Color) {
+        let x = [x[0].min(x[1]), x[0].max(x[1])];
         let mut pts = outline.to_vec();
         let n = pts.len();
         // Must run counter-clockwise seen from +x, where "right" is -z.
@@ -80,6 +88,8 @@ impl M {
 
     /// Capped n-gon prism or cone from `a` to `b` with radius r0 at `a` and r1 at `b`.
     pub fn rod(&mut self, a: P, b: P, r0: f32, r1: f32, n: usize, color: Color) {
+        // The axis follows a to b, so end order cannot invert the solid; negative radii could.
+        let (r0, r1) = (r0.abs(), r1.abs());
         let axis = (b - a).normalize();
         let side = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
         let u = (side - axis * side.dot(axis)).normalize();
@@ -116,6 +126,7 @@ impl M {
     pub fn ball(&mut self, center: [f32; 3], radii: [f32; 3], color: Color) {
         const SEG: usize = 8;
         const STACK: usize = 6;
+        let radii = radii.map(f32::abs);
         let at = |i: usize, k: usize| {
             let (s, c) = ((i % SEG) as f32 / SEG as f32 * std::f32::consts::TAU).sin_cos();
             let (up, out) = (k as f32 / STACK as f32 * std::f32::consts::PI).sin_cos();

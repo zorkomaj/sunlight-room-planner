@@ -141,3 +141,21 @@ fn errors_and_detection() {
     assert_eq!(detect_format("x", b"{\"asset\":{}}"), Some(Format::Gltf));
     assert_eq!(detect_format("x", b"nothing"), None);
 }
+
+#[test]
+fn malformed_gltf_is_an_error() {
+    let uri = r#""uri":"data:;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA","#;
+    let good = gltf_json(uri, "");
+    assert!(import("t.gltf", good.as_bytes(), &NONE).is_ok());
+    for (from, to) in [
+        (r#""POSITION":0"#, r#""POSITION":100"#),
+        (r#""material":0"#, r#""indices":7,"material":0"#),
+        (r#""bufferView":0"#, r#""bufferView":9"#),
+        (r#"{"mesh":0},"#, r#"{"mesh":0,"children":[5]},"#),
+        (r#"{"mesh":0},"#, r#"{"mesh":0,"children":[0]},"#),
+    ] {
+        let bad = good.replace(from, to);
+        assert_ne!(bad, good, "{to}");
+        assert!(import("t.gltf", bad.as_bytes(), &NONE).is_err(), "{to}");
+    }
+}
