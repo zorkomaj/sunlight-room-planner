@@ -1,6 +1,6 @@
 //! Saved scene and test hooks in the page address.
 
-use crate::window;
+use crate::{demo, window};
 use sunroom_scene::{Scene, ShadowMode};
 use web_sys::UrlSearchParams;
 
@@ -19,7 +19,7 @@ pub fn save(scene: &Scene) -> bool {
     }
 }
 
-/// Test hooks: `?t=600&day=172&mode=rt&heat=1&sun=0&yaw=30&pitch=35&fresh=1`.
+/// Test hooks: `?t=600&day=172&mode=rt&heat=1&sun=0&yaw=30&pitch=35&fresh=1&demo=l&select=0`.
 #[derive(Default)]
 pub struct Hooks {
     /// Any hook given: such a visit never writes to the saved scene.
@@ -27,6 +27,9 @@ pub struct Hooks {
     pub fresh: bool,
     pub yaw_deg: Option<f32>,
     pub pitch_deg: Option<f32>,
+    /// Index of the object to select.
+    pub select: Option<usize>,
+    demo: bool,
     minutes: Option<f64>,
     day: Option<u32>,
     mode: Option<ShadowMode>,
@@ -45,18 +48,25 @@ impl Hooks {
             Some("sm") => Some(ShadowMode::ShadowMap),
             _ => None,
         };
-        let known = ["t", "day", "mode", "heat", "sun", "yaw", "pitch", "fresh"];
+        let known = ["t", "day", "mode", "heat", "sun", "yaw", "pitch", "fresh", "demo", "select"];
         Hooks {
             any: known.iter().any(|key| query.has(key)),
             fresh: flag("fresh") == Some(true),
             yaw_deg: number("yaw").map(|v| v as f32),
             pitch_deg: number("pitch").map(|v| v as f32),
+            select: number("select").map(|v| v as usize),
+            demo: query.get("demo").as_deref() == Some("l"),
             minutes: number("t"),
             day: number("day").map(|v| v as u32),
             mode,
             heat: flag("heat"),
             sun: flag("sun"),
         }
+    }
+
+    /// The room a `demo` hook asks for.
+    pub fn demo_room(&self) -> Option<Scene> {
+        self.demo.then(demo::l_room)
     }
 
     pub fn apply(&self, scene: &mut Scene) {

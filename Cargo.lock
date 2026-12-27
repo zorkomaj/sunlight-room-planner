@@ -442,6 +442,7 @@ dependencies = [
  "glam",
  "glow",
  "js-sys",
+ "sunroom-catalog",
  "sunroom-scene",
  "sunroom-solar",
  "sunroom-trace",

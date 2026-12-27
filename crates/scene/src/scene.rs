@@ -412,6 +412,24 @@ impl Scene {
         id
     }
 
+    /// Adds `object` under a fresh id. Returns 0 at the object limit.
+    pub fn add_object(&mut self, object: Object) -> u32 {
+        if self.objects.len() >= MAX_OBJECTS {
+            return 0;
+        }
+        let id = self.alloc_id();
+        self.objects.push(Object { id, ..object });
+        id
+    }
+
+    /// A copy of object `id`, moved a little aside. Returns 0 if it is unknown or at the limit.
+    pub fn duplicate_object(&mut self, id: u32) -> u32 {
+        let Some(mut copy) = self.object(id).cloned() else { return 0 };
+        copy.pos[0] += 0.3;
+        copy.pos[2] += 0.3;
+        self.add_object(copy)
+    }
+
     /// Removes a section and its windows; the last section is never removed.
     pub fn remove_section(&mut self, id: u32) {
         if self.sections.len() > 1 && self.section(id).is_some() {

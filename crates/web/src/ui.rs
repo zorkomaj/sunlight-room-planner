@@ -3,7 +3,7 @@
 
 use crate::app::{App, Change, Play};
 use crate::gfx::Method;
-use crate::{heat, sun, window, with_app};
+use crate::{catalogue, editor, file, heat, sun, window, with_app};
 use std::cell::RefCell;
 use std::rc::Rc;
 use sunroom_scene::{Scene, ShadowMode};
@@ -78,7 +78,7 @@ pub fn on_click(id: &str, mut handler: impl FnMut() + 'static) {
 }
 
 /// Current value of an input or select; checkboxes give "true" or "false".
-fn read(e: &Element) -> String {
+pub fn read(e: &Element) -> String {
     if let Some(input) = e.dyn_ref::<HtmlInputElement>() {
         if input.type_() == "checkbox" { input.checked().to_string() } else { input.value() }
     } else {
@@ -87,7 +87,7 @@ fn read(e: &Element) -> String {
 }
 
 /// Sets a value without firing events.
-fn write(e: &Element, value: &str) {
+pub fn write(e: &Element, value: &str) {
     if read(e) == value {
         return;
     }
@@ -98,8 +98,23 @@ fn write(e: &Element, value: &str) {
     }
 }
 
-fn is_text_entry(e: &Element) -> bool {
-    e.dyn_ref::<HtmlInputElement>().is_some_and(|i| matches!(i.type_().as_str(), "number" | "text"))
+pub fn is_text_entry(e: &Element) -> bool {
+    e.dyn_ref::<HtmlInputElement>().is_some_and(|i| matches!(i.type_().as_str(), "number" | "text" | "search"))
+}
+
+/// Current value of the input or select `id`.
+pub fn value(id: &str) -> String {
+    element(id).map(|e| read(&e)).unwrap_or_default()
+}
+
+pub fn all(selector: &str) -> Vec<Element> {
+    let Ok(found) = document().query_selector_all(selector) else { return Vec::new() };
+    (0..found.length()).filter_map(|i| found.get(i)?.dyn_into().ok()).collect()
+}
+
+/// The element an event happened on.
+pub fn target(e: &Event) -> Option<Element> {
+    e.target()?.dyn_into().ok()
 }
 
 /// Connects the input, select or checkbox `id`. `set` gets the control's text and returns false to
@@ -117,12 +132,17 @@ pub fn bind(
         all.push((id.into(), get.clone()));
     });
     let source = e.clone();
+    let field = id.to_string();
     listen(&e, "input", move |_: Event| {
         let text = read(&source);
         with_app(|app| {
-            if set(app, &text) {
-                app.changed(kind);
-            }
+            let apply = |app: &mut App| {
+                if set(app, &text) {
+                    app.changed(kind);
+                }
+            };
+            // Moving through the day or the year is not an edit of the room.
+            if kind == Change::Sun { apply(app) } else { app.edit_field(&field, apply) }
         });
     });
     if is_text_entry(&e) {
@@ -204,12 +224,19 @@ pub fn set_page_status(status: &str) {
 
 pub fn init() {
     use Change::{Location, Settings, Sun};
-    bind_number("time", Sun, |s| s.time.minutes.floor(), |s, v| s.time.minutes = v);
-    bind_number("day", Sun, |s| s.time.day_of_year.into(), |s, v| s.time.day_of_year = v.max(1.0) as u32);
-    bind_number("lat", Location, |s| s.location.lat_deg, |s, v| s.location.lat_deg = v);
-    bind_number("lon", Location, |s| s.location.lon_deg, |s, v| s.location.lon_deg = v);
-    bind_number("utc", Location, |s| s.location.utc_offset_hours, |s, v| s.location.utc_offset_hours = v);
-    bind_number("bearing", Location, |s| s.location.bearing_deg, |s, v| s.location.bearing_deg = v);
+    // Each of these puts the sun back on its real path, so that the control always does something.
+    let sun_control = |id, kind, get: fn(&Scene) -> f64, set: fn(&mut Scene, f64)| {
+        bind_number(id, kind, get, move |s, v| {
+            set(s, v);
+            s.settings.manual_sun = None;
+        });
+    };
+    sun_control("time", Sun, |s| s.time.minutes.floor(), |s, v| s.time.minutes = v);
+    sun_control("day", Sun, |s| s.time.day_of_year.into(), |s, v| s.time.day_of_year = v.max(1.0) as u32);
+    sun_control("lat", Location, |s| s.location.lat_deg, |s, v| s.location.lat_deg = v);
+    sun_control("lon", Location, |s| s.location.lon_deg, |s, v| s.location.lon_deg = v);
+    sun_control("utc", Location, |s| s.location.utc_offset_hours, |s, v| s.location.utc_offset_hours = v);
+    sun_control("bearing", Location, |s| s.location.bearing_deg, |s, v| s.location.bearing_deg = v);
     bind_check("show-heat", Settings, |s| s.settings.show_heatmap, |s, v| s.settings.show_heatmap = v);
     bind_check("show-sun", Settings, |s| s.settings.show_sun, |s, v| s.settings.show_sun = v);
     bind(
@@ -244,27 +271,30 @@ pub fn init() {
     }
     on_click("sun-reset", || {
         with_app(|app| {
-            app.scene.settings.manual_sun = None;
-            app.changed(Sun);
+            app.edit(|app| {
+                app.scene.settings.manual_sun = None;
+                app.changed(Sun);
+            });
         });
     });
     on_click("add-box", || {
         with_app(|app| {
-            let id = app.scene.add_box();
-            if id == 0 {
-                app.notice = "The room is full: no more objects can be added.".into();
-            } else {
-                app.selected = Some(id);
-            }
-            app.changed(Change::Objects);
+            app.edit(|app| {
+                let id = app.scene.add_box();
+                app.select_new(id);
+                app.changed(Change::Objects);
+            });
         });
     });
-    on_click("reset-room", || {
-        let question = "Replace this room with the default one? This cannot be undone.";
-        if window().confirm_with_message(question).unwrap_or(false) {
-            with_app(|app| app.set_scene(Scene::default_room()));
-        }
+    on_click("undo", || {
+        with_app(App::undo);
     });
+    on_click("redo", || {
+        with_app(App::redo);
+    });
+    editor::init();
+    catalogue::init();
+    file::init();
 
     if let Some(bar) = html_element("heat-bar") {
         let _ = bar.style().set_property("background", &heat::css_gradient());
@@ -296,6 +326,9 @@ pub fn refresh(app: &App) {
         set_text(id, if on { "Stop" } else { idle });
     }
     set_enabled("#sun-reset", settings.manual_sun.is_some());
+    set_enabled("#undo", app.history.can_undo());
+    set_enabled("#redo", app.history.can_redo());
+    editor::refresh(app);
     for (value, method) in [("rt", Method::RayTraced), ("sm", Method::ShadowMap)] {
         set_enabled(&format!("#shadow-mode option[value={value}]"), app.usable(method));
     }

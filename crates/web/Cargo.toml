@@ -11,6 +11,7 @@ console_error_panic_hook = "0.1.7"
 glam = "0.34.4"
 glow = "0.18"
 js-sys = "0.3.108"
+sunroom-catalog = { version = "0.1.0", path = "../catalog" }
 sunroom-scene = { version = "0.1.0", path = "../scene" }
 sunroom-solar = { version = "0.1.0", path = "../solar" }
 sunroom-trace = { version = "0.1.0", path = "../trace" }
@@ -20,12 +21,17 @@ wasm-bindgen = "=0.2.131"
 version = "0.3.108"
 features = [
     "AddEventListenerOptions",
+    "Blob",
+    "BlobPropertyBag",
     "CssStyleDeclaration",
     "Document",
     "DomStringMap",
     "Element",
     "Event",
     "EventTarget",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
     "HtmlCanvasElement",
     "HtmlElement",
     "HtmlInputElement",
@@ -33,9 +39,12 @@ features = [
     "KeyboardEvent",
     "Location",
     "MouseEvent",
+    "Node",
+    "NodeList",
     "Performance",
     "PointerEvent",
     "Storage",
+    "Url",
     "UrlSearchParams",
     "WebGl2RenderingContext",
     "WheelEvent",

@@ -3,6 +3,7 @@
 
 use crate::gfx::{Build, DrawItem, Frame, Gfx, Method};
 use crate::heat::HeatRunner;
+use crate::history::History;
 use crate::input::Drag;
 use crate::overlay::Overlay;
 use crate::store::{self, Hooks};
@@ -53,10 +54,10 @@ pub fn mesh_key(kind: &ObjectKind) -> String {
     }
 }
 
-/// Meshes made on demand, the first time an object needs them. Extend this for the catalogue;
-/// imported models are handed to [`App::register_mesh`] instead.
-fn builtin_mesh(_key: &str) -> Option<Mesh> {
-    None
+/// Meshes made on demand, the first time an object needs them; imported models are handed to
+/// [`App::register_mesh`] instead.
+fn builtin_mesh(key: &str) -> Option<Mesh> {
+    sunroom_catalog::preset_mesh(key.strip_prefix("preset:")?)
 }
 
 /// Meshes by index: 0 = shell, 1 = unit box, then whatever was registered. The same index is used
@@ -77,6 +78,7 @@ struct Dirty {
 
 pub struct App {
     pub scene: Scene,
+    pub history: History,
     pub camera: OrbitCamera,
     pub selected: Option<u32>,
     pub drag: Drag,
@@ -120,7 +122,7 @@ impl App {
         let canvas = ui::canvas().ok_or("the page has no #view canvas")?;
         let hooks = Hooks::from_address();
         let saved = if hooks.fresh { None } else { store::load() };
-        let mut scene = saved.unwrap_or_else(Scene::default_room);
+        let mut scene = hooks.demo_room().or(saved).unwrap_or_else(Scene::default_room);
         hooks.apply(&mut scene);
 
         let mut gfx = Gfx::new(canvas)?;
@@ -133,9 +135,10 @@ impl App {
         }
         let tlas = Tlas::build(&blases, &[]);
         let mut app = App {
+            history: History::default(),
             sun: Sun::new(&scene),
             camera: OrbitCamera::new(),
-            selected: None,
+            selected: hooks.select.and_then(|i| scene.objects.get(i)).map(|o| o.id),
             drag: Drag::None,
             play: None,
             play_speed: 1.0,
@@ -184,6 +187,7 @@ impl App {
         }
         self.scene.sanitize();
         let now = now();
+        self.history.commit(&self.scene, now);
         self.save_at = Some(now + SAVE_DELAY_MS);
         match kind {
             Change::Sun => self.dirty.sun = true,
@@ -197,6 +201,49 @@ impl App {
         }
         if self.selected.is_some_and(|id| self.scene.object(id).is_none()) {
             self.selected = None;
+        }
+    }
+
+    /// Runs one change of the room so that it can be undone.
+    pub fn edit(&mut self, change: impl FnOnce(&mut App)) {
+        self.history.begin(None, &self.scene, now());
+        change(self);
+        self.history.end();
+    }
+
+    /// Like [`App::edit`] for an input: quick edits of the same `field` are undone together.
+    pub fn edit_field(&mut self, field: &str, change: impl FnOnce(&mut App)) {
+        self.history.begin(Some(field), &self.scene, now());
+        change(self);
+        self.history.end();
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(scene) = self.history.undo(&self.scene) {
+            self.restore(scene);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(scene) = self.history.redo(&self.scene) {
+            self.restore(scene);
+        }
+    }
+
+    fn restore(&mut self, scene: Scene) {
+        self.scene = scene;
+        self.drag = Drag::None;
+        for kind in [Change::Shell, Change::Objects, Change::Location, Change::Settings] {
+            self.changed(kind);
+        }
+    }
+
+    /// Selects an object that was just added; `id` 0 means the room is full.
+    pub fn select_new(&mut self, id: u32) {
+        if id == 0 {
+            self.notice = "The room is full: no more objects can be added.".into();
+        } else {
+            self.selected = Some(id);
         }
     }
 

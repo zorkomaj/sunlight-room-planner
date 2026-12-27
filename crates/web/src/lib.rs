@@ -1,8 +1,13 @@
 //! Sunlight room planner: browser front end. See `app` for the state and how changes flow.
 
 mod app;
+mod catalogue;
+mod demo;
+mod editor;
+mod file;
 mod gfx;
 mod heat;
+mod history;
 mod input;
 mod overlay;
 mod store;

@@ -22,10 +22,16 @@
 
   <aside id="panel" aria-label="Controls">
     <div id="controls">
-      <h1>Sunlight room planner</h1>
+      <header>
+        <h1>Sunlight room planner</h1>
+        <div class="history">
+          <button type="button" id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+          <button type="button" id="redo" title="Redo (Ctrl+Y)" disabled>Redo</button>
+        </div>
+      </header>
 
-      <section>
-        <h2>Sun</h2>
+      <details class="group" id="sun-group" open>
+        <summary>Sun</summary>
         <label class="row" for="time"><span>Time of day</span><output id="time-label" for="time"></output></label>
         <input type="range" id="time" min="0" max="1439" step="1">
         <label class="row" for="day"><span>Day of year</span><output id="day-label" for="day"></output></label>
@@ -43,20 +49,20 @@
         </div>
         <button type="button" id="sun-reset">Return sun to its real path</button>
         <dl id="sun-info"></dl>
-      </section>
+      </details>
 
-      <section>
-        <h2>Location</h2>
+      <details class="group" id="location-group">
+        <summary>Location</summary>
         <div class="grid">
           <label>Latitude &deg;<input type="number" id="lat" min="-90" max="90" step="0.01"></label>
           <label>Longitude &deg;<input type="number" id="lon" min="-180" max="180" step="0.01"></label>
           <label>UTC offset h<input type="number" id="utc" min="-12" max="14" step="0.25"></label>
           <label>Room bearing &deg;<input type="number" id="bearing" min="0" max="360" step="1"></label>
         </div>
-      </section>
+      </details>
 
-      <section>
-        <h2>View</h2>
+      <details class="group" id="view-group" open>
+        <summary>View</summary>
         <label class="row" for="shadow-mode"><span>Shadows</span>
           <select id="shadow-mode">
             <option value="rt">Ray traced</option>
@@ -65,20 +71,65 @@
         </label>
         <label class="check"><input type="checkbox" id="show-heat">Yearly sun heat map</label>
         <label class="check"><input type="checkbox" id="show-sun">Sun, path and compass</label>
-      </section>
+      </details>
 
-      <div id="sections-panel"></div>
-      <div id="windows-panel"></div>
+      <details class="group" id="room-group" open>
+        <summary>Room</summary>
+        <label class="row"><span>Max ceiling height m</span>
+          <input type="number" id="max-ceiling" min="2.5" max="12" step="0.05">
+        </label>
+        <div id="sections-panel"></div>
+      </details>
 
-      <section>
-        <h2>Objects</h2>
+      <details class="group" id="windows-group" open>
+        <summary>Windows</summary>
+        <p class="hint">Offset is measured along the wall from the section&rsquo;s west or north corner.</p>
+        <p class="hint" id="no-windows" hidden>No windows yet.</p>
+        <div id="windows-panel"></div>
+        <div class="row">
+          <select id="window-section" aria-label="Section for the new window"></select>
+          <select id="window-side" aria-label="Side for the new window"></select>
+          <button type="button" id="add-window">Add window</button>
+        </div>
+      </details>
+
+      <details class="group" id="catalogue-group" open>
+        <summary>Catalogue</summary>
+        <div id="catalogue-panel">
+          <div class="row">
+            <input type="search" id="catalogue-search" placeholder="Search" aria-label="Search the catalogue">
+            <select id="catalogue-category" aria-label="Category"></select>
+          </div>
+          <div id="catalogue-list"></div>
+          <p class="hint" id="catalogue-empty" hidden>Nothing matches.</p>
+        </div>
+      </details>
+
+      <details class="group" id="objects-group" open>
+        <summary>Objects</summary>
         <div class="row">
           <button type="button" id="add-box">Add box</button>
+        </div>
+        <p class="hint" id="no-objects" hidden>The room is empty.</p>
+        <div id="objects-panel"></div>
+      </details>
+
+      <details class="group" id="selection-group" open hidden>
+        <summary>Selected object</summary>
+        <div id="selection-panel"></div>
+      </details>
+
+      <details class="group" id="file-group" open>
+        <summary>File</summary>
+        <div class="row">
+          <button type="button" id="export-room">Export room</button>
+          <button type="button" id="import-room">Import room</button>
+        </div>
+        <div class="row">
           <button type="button" id="reset-room">Reset room</button>
         </div>
-        <div id="objects-panel"></div>
-      </section>
-      <div id="selection-panel"></div>
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
+      </details>
     </div>
 
     <footer>

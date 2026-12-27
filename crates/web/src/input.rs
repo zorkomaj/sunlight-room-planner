@@ -1,7 +1,7 @@
 //! Pointer and keyboard input on the canvas.
 
 use crate::app::{App, Change};
-use crate::{ui, window, with_app};
+use crate::{now, ui, window, with_app};
 use glam::{Vec2, Vec3};
 use sunroom_scene::{ray_plane_y, ray_sphere_far, room_dir_to_azimuth_elevation};
 use wasm_bindgen::JsCast;
@@ -89,14 +89,20 @@ pub fn init() {
             .target()
             .and_then(|t| t.dyn_into::<HtmlElement>().ok())
             .is_some_and(|t| matches!(t.tag_name().as_str(), "INPUT" | "SELECT" | "TEXTAREA"));
+        if (e.ctrl_key() || e.meta_key()) && !e.alt_key() {
+            history_key(&e);
+            return;
+        }
         if typing || e.ctrl_key() || e.alt_key() || e.meta_key() {
             return;
         }
         let handled = with_app(|app| match (e.key().as_str(), app.selected) {
             ("Delete" | "Backspace", Some(id)) => {
-                app.scene.remove_object(id);
                 app.drag = Drag::None;
-                app.changed(Change::Objects);
+                app.edit(|app| {
+                    app.scene.remove_object(id);
+                    app.changed(Change::Objects);
+                });
                 true
             }
             ("Escape", Some(_)) => {
@@ -129,6 +135,20 @@ pub fn init() {
     });
 }
 
+/// Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y. In a text or number field they stay the field's own undo.
+fn history_key(e: &KeyboardEvent) {
+    if ui::target(e).is_some_and(|t| ui::is_text_entry(&t)) {
+        return;
+    }
+    let redo = match e.key().to_lowercase().as_str() {
+        "z" => e.shift_key(),
+        "y" => true,
+        _ => return,
+    };
+    e.prevent_default();
+    with_app(|app| if redo { app.redo() } else { app.undo() });
+}
+
 fn over_sun(app: &App, at: Vec2) -> bool {
     app.sun_marker().and_then(|p| app.to_screen(p)).is_some_and(|p| p.distance(at) <= SUN_GRAB)
 }
@@ -139,11 +159,16 @@ fn press(app: &mut App, at: Vec2, pan: bool) {
         return;
     }
     if over_sun(app, at) {
+        app.history.begin(None, &app.scene, now());
         app.drag = Drag::Sun;
         return;
     }
     let object = app.pick(at);
-    app.drag = grab_selected(app, at, object).unwrap_or(Drag::Press { start: at, object });
+    let grab = grab_selected(app, at, object);
+    if grab.is_some() {
+        app.history.begin(None, &app.scene, now());
+    }
+    app.drag = grab.unwrap_or(Drag::Press { start: at, object });
 }
 
 /// Starts moving the object under the pointer if it is the selected one.
@@ -224,6 +249,7 @@ fn drag_sun(app: &mut App, at: Vec2) {
 
 fn release(app: &mut App, click: bool) {
     let held = std::mem::replace(&mut app.drag, Drag::None);
+    app.history.end();
     if let (true, Drag::Press { object, .. }) = (click, held)
         && app.selected != object
     {
